@@ -140,6 +140,8 @@ class SettingsDialog(QDialog):
         )
 
         self.add_button = QPushButton("Add shortcut")
+        self.cancel_edit_button = QPushButton("Cancel edit")
+        self.cancel_edit_button.setVisible(False)
 
         add_grid = QGridLayout()
         add_grid.addWidget(QLabel("Category"), 0, 0)
@@ -155,6 +157,7 @@ class SettingsDialog(QDialog):
 
         add_buttons = QHBoxLayout()
         add_buttons.addStretch(1)
+        add_buttons.addWidget(self.cancel_edit_button)
         add_buttons.addWidget(self.add_button)
 
         add_box = QGroupBox("New shortcut")
@@ -229,6 +232,7 @@ class SettingsDialog(QDialog):
             self._refresh_entities
         )
         self.add_button.clicked.connect(self._add_or_update)
+        self.cancel_edit_button.clicked.connect(self._clear_form)
         self.table.itemSelectionChanged.connect(self._on_selection_changed)
         self.remove_button.clicked.connect(self._remove_selected)
         self.save_button.clicked.connect(self._save)
@@ -525,6 +529,7 @@ class SettingsDialog(QDialog):
         self.key_edit.clear()
 
         self.add_button.setText("Add shortcut")
+        self.cancel_edit_button.setVisible(False)
 
         self.status.setText("")
 
@@ -581,6 +586,7 @@ class SettingsDialog(QDialog):
         self._editing_row = row
 
         self.add_button.setText("Update shortcut")
+        self.cancel_edit_button.setVisible(True)
 
         self.status.setText(
             f"Editing {binding['name']}. Change it, then press Update."
