@@ -1,0 +1,978 @@
+"""The panel process: the Home Assistant web view and its window.
+
+Started on demand by the tray process (main.py). It reads commands on
+stdin, one per line, and reports "hidden <reason>" on stdout when the
+panel hides. The tray process stops it when it is no longer needed.
+
+Commands:
+    config <json>          ha_url and behaviour from the tray process
+    show click <x> <y>     show under a tray click
+    show position <name>   show at one of nine screen positions
+    hide                   hide the panel
+    restore                restore the default size
+    quit                   save the size and exit
+"""
+
+import json
+import os
+import sys
+from pathlib import Path
+
+import app_log
+
+app_log.install()
+
+from PySide6.QtCore import (
+    QEvent,
+    QObject,
+    QPoint,
+    QSettings,
+    QSocketNotifier,
+    QStandardPaths,
+    QUrl,
+    Qt,
+)
+
+from PySide6.QtGui import (
+    QGuiApplication,
+    QIcon,
+    QKeySequence,
+    QRegion,
+    QShortcut,
+)
+
+from PySide6.QtWidgets import (
+    QApplication,
+    QLabel,
+    QWidget,
+)
+
+from PySide6.QtWebEngineCore import (
+    QWebEnginePage,
+    QWebEngineProfile,
+)
+
+from PySide6.QtWebEngineWidgets import (
+    QWebEngineView,
+)
+
+import config
+import ha_icon
+from constants import (
+    APP_NAME,
+    DEFAULT_HEIGHT,
+    DEFAULT_WIDTH,
+    EDGE_MARGIN,
+    MIN_HEIGHT,
+    MIN_WIDTH,
+    ORG_NAME,
+    PANEL_TOP_OFFSET,
+    PROFILE_NAME,
+    RESIZE_BORDER,
+    TARGET_SCREEN,
+)
+from layershell_bridge import configure_window
+import ha_client
+
+
+FALLBACK_ICON = Path(__file__).resolve().parent.parent / "assets" / "hass-companion.svg"
+
+# Settings received from the tray process. The token never reaches here.
+app_config = config.default_config()
+
+
+app = QApplication(sys.argv)
+
+app.setApplicationName(APP_NAME)
+app.setApplicationDisplayName(APP_NAME)
+app.setOrganizationName(ORG_NAME)
+app.setDesktopFileName("hass_companion.desktop")
+app.setQuitOnLastWindowClosed(False)
+app.setWindowIcon(QIcon(str(FALLBACK_ICON)))
+
+
+# ============================================================
+# Persistent settings
+# ============================================================
+
+
+settings = QSettings(
+    ORG_NAME,
+    APP_NAME,
+)
+
+
+# ============================================================
+# Persistent WebEngine profile
+# ============================================================
+
+
+data_location = QStandardPaths.writableLocation(
+    QStandardPaths.StandardLocation.AppDataLocation
+)
+
+webengine_path = Path(data_location) / "webengine"
+
+webengine_path.mkdir(
+    parents=True,
+    exist_ok=True,
+)
+
+profile = QWebEngineProfile(
+    PROFILE_NAME,
+    app,
+)
+
+profile.setPersistentStoragePath(
+    str(webengine_path)
+)
+
+profile.setCachePath(
+    str(webengine_path / "cache")
+)
+
+profile.setPersistentCookiesPolicy(
+    QWebEngineProfile.PersistentCookiesPolicy.ForcePersistentCookies
+)
+
+
+# ============================================================
+# Default screen
+# ============================================================
+
+
+default_screen = None
+
+for screen in app.screens():
+
+    if screen.name() == TARGET_SCREEN:
+        default_screen = screen
+        break
+
+if default_screen is None:
+
+    default_screen = app.primaryScreen()
+
+
+# ============================================================
+# Home Assistant page
+# ============================================================
+
+
+page = QWebEnginePage(
+    profile
+)
+
+
+# ============================================================
+# Main window
+# ============================================================
+
+window = QWebEngineView()
+
+window.setWindowTitle(
+    "Home Assistant"
+)
+
+window.setMinimumSize(
+    MIN_WIDTH,
+    MIN_HEIGHT
+)
+
+window.setPage(
+    page
+)
+
+
+# ============================================================
+# Restore size
+# ============================================================
+
+saved_width = settings.value(
+    "window/width",
+    DEFAULT_WIDTH,
+    type=int,
+)
+
+saved_height = settings.value(
+    "window/height",
+    DEFAULT_HEIGHT,
+    type=int,
+)
+
+window.resize(
+    max(MIN_WIDTH, saved_width),
+    max(MIN_HEIGHT, saved_height),
+)
+
+
+# ============================================================
+# Load Home Assistant
+# ============================================================
+
+if app_config["ha_url"]:
+
+    window.setUrl(
+        QUrl(app_config["ha_url"])
+    )
+
+
+# ============================================================
+# Native window handle
+# ============================================================
+
+window.winId()
+
+qt_window = window.windowHandle()
+
+if qt_window is None:
+
+    print(
+        "ERROR: Could not obtain QWindow handle.",
+        file=sys.stderr,
+    )
+
+    sys.exit(1)
+
+
+# ============================================================
+
+# Panel placement
+#
+# panel_origin is the panel's top-left in global screen
+# coordinates. It is tracked here because Wayland does not
+# expose the global pointer position to the app.
+# ============================================================
+
+panel_screen = None
+panel_origin = QPoint()
+
+
+def panel_window_handle():
+    """The panel's current QWindow.
+
+    Do not cache it: setUrl() on a web view that is not shown yet
+    deletes its native window, which leaves a cached handle dangling.
+    """
+
+    window.winId()
+
+    return window.windowHandle()
+
+
+def set_panel_origin(screen, global_x, global_y):
+    """Move the panel so its top-left is at global (x, y)."""
+
+    global panel_screen, panel_origin
+
+    panel_screen = screen
+
+    panel_origin = QPoint(
+        global_x,
+        global_y,
+    )
+
+    geometry = screen.geometry()
+
+    # Layer-shell margins are relative to the screen's top-left.
+    configure_window(
+        panel_window_handle(),
+        screen,
+        left_margin=global_x - geometry.x(),
+        top_margin=global_y - geometry.y(),
+        on_demand_keyboard=True,
+    )
+
+
+def place_window(x, y):
+    """Anchor the panel under the tray click at global (x, y)."""
+
+    screen = QGuiApplication.screenAt(
+        QPoint(x, y)
+    ) or default_screen
+
+    geometry = screen.geometry()
+
+    left = (
+        x
+        - window.width() // 2
+    )
+
+    left = max(
+        geometry.x(),
+        min(
+            left,
+            geometry.right() - window.width(),
+        ),
+    )
+
+    set_panel_origin(
+        screen,
+        left,
+        geometry.y() + PANEL_TOP_OFFSET,
+    )
+
+
+def default_click_point():
+    """Top-centre of the default screen, used without a tray click."""
+
+    geometry = default_screen.geometry()
+
+    return (
+        geometry.center().x(),
+        geometry.y(),
+    )
+
+
+def place_at_position(name):
+    """Place the panel at one of the nine screen positions."""
+
+    vertical, horizontal = ha_client.POSITION_CODES[name]
+
+    geometry = default_screen.geometry()
+
+    width = window.width()
+    height = window.height()
+
+    x = {
+        "left": geometry.x() + EDGE_MARGIN,
+        "center": geometry.x() + (geometry.width() - width) // 2,
+        "right": geometry.x() + geometry.width() - width - EDGE_MARGIN,
+    }[horizontal]
+
+    y = {
+        # Top row sits below the floating top bar.
+        "top": geometry.y() + PANEL_TOP_OFFSET,
+        "middle": geometry.y() + (geometry.height() - height) // 2,
+        "bottom": geometry.y() + geometry.height() - height - EDGE_MARGIN,
+    }[vertical]
+
+    set_panel_origin(default_screen, x, y)
+
+
+place_window(*default_click_point())
+
+
+# ============================================================
+# Resize overlay
+# ============================================================
+
+
+class ResizeOverlay(QWidget):
+    """Transparent strips on the left, right and bottom edges.
+
+    Pointer positions are converted to global coordinates with
+    panel_origin, so the edge can move while it is being dragged.
+    """
+
+    def __init__(self):
+
+        super().__init__(window)
+
+        self.setMouseTracking(True)
+
+        self.setAttribute(
+            Qt.WidgetAttribute.WA_NoSystemBackground,
+            True,
+        )
+
+        self.setStyleSheet(
+            "background: transparent;"
+        )
+
+        self.active = False
+        self.edges = set()
+
+        # Distance from the pointer to the grabbed edge, so the
+        # edge does not jump when the drag starts.
+        self.grab_left = 0
+        self.grab_right = 0
+        self.grab_bottom = 0
+
+        self.start_left = 0
+        self.start_right = 0
+
+        self.size_label = QLabel(self)
+
+        self.size_label.setAttribute(
+            Qt.WidgetAttribute.WA_TransparentForMouseEvents
+        )
+
+        self.size_label.setAlignment(
+            Qt.AlignmentFlag.AlignCenter
+        )
+
+        self.size_label.setStyleSheet(
+            """
+            QLabel {
+                background: rgba(0, 0, 0, 190);
+                color: white;
+                border-radius: 6px;
+                padding: 6px 12px;
+                font-size: 14px;
+            }
+            """
+        )
+
+        self.size_label.hide()
+
+    # --------------------------------------------------------
+    # Geometry
+    # --------------------------------------------------------
+
+    def update_geometry(self):
+
+        self.setGeometry(
+            window.rect()
+        )
+
+        self.update_mask()
+
+        self.raise_()
+
+    def update_mask(self):
+
+        width = max(1, self.width())
+        height = max(1, self.height())
+
+        border = RESIZE_BORDER
+
+        region = QRegion()
+
+        region = region.united(
+            QRegion(0, 0, min(border, width), height)
+        )
+
+        region = region.united(
+            QRegion(
+                max(0, width - border),
+                0,
+                min(border, width),
+                height,
+            )
+        )
+
+        region = region.united(
+            QRegion(
+                0,
+                max(0, height - border),
+                width,
+                min(border, height),
+            )
+        )
+
+        self.setMask(region)
+
+    # --------------------------------------------------------
+    # Edges and cursor
+    # --------------------------------------------------------
+
+    def edges_at(self, position):
+
+        edges = set()
+
+        if position.x() < RESIZE_BORDER:
+            edges.add("left")
+
+        if position.x() >= self.width() - RESIZE_BORDER:
+            edges.add("right")
+
+        if position.y() >= self.height() - RESIZE_BORDER:
+            edges.add("bottom")
+
+        return edges
+
+    def update_cursor(self, edges):
+
+        horizontal = bool(edges & {"left", "right"})
+        vertical = "bottom" in edges
+
+        if horizontal and vertical:
+
+            if "left" in edges:
+                self.setCursor(Qt.CursorShape.SizeBDiagCursor)
+            else:
+                self.setCursor(Qt.CursorShape.SizeFDiagCursor)
+
+        elif horizontal:
+            self.setCursor(Qt.CursorShape.SizeHorCursor)
+
+        elif vertical:
+            self.setCursor(Qt.CursorShape.SizeVerCursor)
+
+        else:
+            self.unsetCursor()
+
+    # --------------------------------------------------------
+    # Resize
+    # --------------------------------------------------------
+
+    def begin_resize(self, pos, edges):
+
+        self.active = True
+        self.edges = set(edges)
+
+        self.start_left = panel_origin.x()
+        self.start_right = panel_origin.x() + window.width()
+
+        if "left" in edges:
+            self.grab_left = pos.x()
+
+        if "right" in edges:
+            self.grab_right = window.width() - pos.x()
+
+        if "bottom" in edges:
+            self.grab_bottom = window.height() - pos.y()
+
+        self.show_size()
+
+    def continue_resize(self, pos):
+
+        # Global pointer position from the panel origin.
+        pointer_x = panel_origin.x() + pos.x()
+        pointer_y = panel_origin.y() + pos.y()
+
+        left = panel_origin.x()
+        right = left + window.width()
+        top = panel_origin.y()
+
+        if "left" in self.edges:
+
+            left = min(
+                pointer_x - self.grab_left,
+                self.start_right - MIN_WIDTH,
+            )
+
+            left = max(
+                left,
+                panel_screen.geometry().x(),
+            )
+
+            right = self.start_right
+
+        if "right" in self.edges:
+
+            right = max(
+                pointer_x + self.grab_right,
+                left + MIN_WIDTH,
+            )
+
+        height = window.height()
+
+        if "bottom" in self.edges:
+
+            height = max(
+                pointer_y + self.grab_bottom - top,
+                MIN_HEIGHT,
+            )
+
+        width = right - left
+
+        if left != panel_origin.x():
+
+            set_panel_origin(
+                panel_screen,
+                left,
+                top,
+            )
+
+        window.resize(
+            width,
+            height,
+        )
+
+        self.update_geometry()
+
+        self.show_size()
+
+    def finish_resize(self):
+
+        if not self.active:
+            return
+
+        self.active = False
+        self.edges.clear()
+
+        save_window_size()
+
+        self.hide_size()
+
+    # --------------------------------------------------------
+    # Size label (drawn inside the window)
+    # --------------------------------------------------------
+
+    def show_size(self):
+
+        self.size_label.setText(
+            f"{window.width()} × {window.height()}"
+        )
+
+        self.size_label.adjustSize()
+
+        self.size_label.move(
+            self.width()
+            - self.size_label.width()
+            - 16,
+            self.height()
+            - self.size_label.height()
+            - 16,
+        )
+
+        self.size_label.show()
+
+        self.size_label.raise_()
+
+    def hide_size(self):
+
+        self.size_label.hide()
+
+    # --------------------------------------------------------
+    # Mouse events
+    # --------------------------------------------------------
+
+    def mousePressEvent(self, event):
+
+        if event.button() != Qt.MouseButton.LeftButton:
+
+            event.ignore()
+            return
+
+        pos = event.position().toPoint()
+
+        edges = self.edges_at(pos)
+
+        if edges:
+
+            self.begin_resize(pos, edges)
+
+            event.accept()
+            return
+
+        event.ignore()
+
+    def mouseMoveEvent(self, event):
+
+        pos = event.position().toPoint()
+
+        if self.active:
+
+            self.continue_resize(pos)
+
+        else:
+
+            self.update_cursor(
+                self.edges_at(pos)
+            )
+
+        event.accept()
+
+    def mouseReleaseEvent(self, event):
+
+        if event.button() == Qt.MouseButton.LeftButton:
+
+            self.finish_resize()
+
+            event.accept()
+            return
+
+        event.ignore()
+
+    def resizeEvent(self, event):
+
+        self.update_mask()
+
+        super().resizeEvent(event)
+
+
+resize_overlay = ResizeOverlay()
+
+resize_overlay.update_geometry()
+
+
+# ============================================================
+# Window event watcher
+# ============================================================
+
+
+class WindowResizeWatcher(QObject):
+
+    def eventFilter(self, obj, event):
+
+        global was_activated
+
+        if event.type() == QEvent.Type.MouseButtonPress:
+
+            # Clicks anywhere inside the panel window (including the web view).
+            if obj is window or (
+                isinstance(obj, QWidget) and window.isAncestorOf(obj)
+            ):
+                was_activated = True
+
+        if event.type() == QEvent.Type.Resize:
+
+            resize_overlay.update_geometry()
+
+        elif event.type() == QEvent.Type.WindowDeactivate:
+
+            # Focus moved elsewhere: a click outside the panel.
+            behaviour = app_config["behaviour"]["close_on_outside"]
+
+            if (
+                window.isVisible()
+                and behaviour.get(panel_opened_by, False)
+                and was_activated
+            ):
+
+                hide_window("outside")
+
+        return False
+
+
+resize_watcher = WindowResizeWatcher(
+    app
+)
+
+window.installEventFilter(
+    resize_watcher
+)
+
+
+
+# ============================================================
+# Save size
+# ============================================================
+
+
+def save_window_size():
+
+    settings.setValue(
+        "window/width",
+        window.width(),
+    )
+
+    settings.setValue(
+        "window/height",
+        window.height(),
+    )
+
+    settings.sync()
+
+
+# ============================================================
+# Restore default window size
+# ============================================================
+
+def restore_default_size():
+
+    if resize_overlay.active:
+        resize_overlay.finish_resize()
+
+    window.resize(
+        DEFAULT_WIDTH,
+        DEFAULT_HEIGHT,
+    )
+
+    save_window_size()
+
+    resize_overlay.update_geometry()
+
+
+# ============================================================
+# Show / hide
+# ============================================================
+
+
+
+
+# ============================================================
+# Show / hide, reported to the tray process
+# ============================================================
+
+panel_opened_by = None
+
+# Set when the user clicks inside the panel. Losing focus only counts as
+# an outside click after that: the compositor can move focus by itself
+# shortly after the panel opens.
+was_activated = False
+
+
+def send(line):
+
+    sys.stdout.write(line + "\n")
+    sys.stdout.flush()
+
+
+def watch_child_widgets():
+    """Also see clicks on the window's child widgets (the web view).
+
+    An application-wide event filter crashes PySide on some WebEngine
+    objects, so only widgets of this window are watched.
+    """
+
+    for widget in window.findChildren(QWidget):
+
+        if not widget.property("hass_watched"):
+
+            widget.installEventFilter(resize_watcher)
+            widget.setProperty("hass_watched", True)
+
+
+def show_panel(source, click=None, position=None):
+
+    global panel_opened_by, was_activated
+
+    panel_opened_by = source
+    was_activated = False
+
+    if click is not None:
+        place_window(*click)
+    else:
+        place_at_position(position)
+
+    watch_child_widgets()
+
+    window.show()
+
+    resize_overlay.update_geometry()
+
+    resize_overlay.show()
+
+    window.raise_()
+
+    window.activateWindow()
+
+
+def hide_window(reason="hide"):
+
+    if not window.isVisible():
+        return
+
+    save_window_size()
+
+    if resize_overlay.active:
+
+        resize_overlay.finish_resize()
+
+    resize_overlay.hide()
+
+    window.hide()
+
+    send(f"hidden {reason}")
+
+
+def apply_config(new_config):
+
+    global app_config
+
+    old_url = app_config.get("ha_url", "")
+
+    app_config = new_config
+
+    if app_config["ha_url"] and app_config["ha_url"] != old_url:
+
+        window.setUrl(QUrl(app_config["ha_url"]))
+
+        app.setWindowIcon(QIcon(str(
+            ha_icon.get(app_config["ha_url"]) or FALLBACK_ICON
+        )))
+
+
+def handle_command(line):
+
+    command, _sep, argument = line.strip().partition(" ")
+
+    if command == "config":
+
+        apply_config(json.loads(argument))
+
+    elif command == "show":
+
+        kind, _sep, value = argument.partition(" ")
+
+        if kind == "click":
+
+            x, y = (int(part) for part in value.split())
+
+            show_panel("tray", click=(x, y))
+
+        else:
+
+            show_panel("shortcut", position=value)
+
+    elif command == "hide":
+
+        hide_window("hide")
+
+    elif command == "restore":
+
+        restore_default_size()
+
+    elif command == "quit":
+
+        save_window_size()
+
+        app.quit()
+
+
+# ============================================================
+# Commands from the tray process (stdin)
+# ============================================================
+
+_input_buffer = ""
+
+
+def _read_commands():
+
+    global _input_buffer
+
+    data = os.read(sys.stdin.fileno(), 65536)
+
+    if not data:
+
+        # The tray process went away.
+        app.quit()
+        return
+
+    _input_buffer += data.decode()
+
+    while "\n" in _input_buffer:
+
+        line, _input_buffer = _input_buffer.split("\n", 1)
+
+        if line.strip():
+            handle_command(line)
+
+
+input_notifier = QSocketNotifier(
+    sys.stdin.fileno(),
+    QSocketNotifier.Type.Read,
+    app,
+)
+input_notifier.activated.connect(lambda _fd: _read_commands())
+
+
+# ============================================================
+# ESC
+# ============================================================
+
+escape_shortcut = QShortcut(
+    QKeySequence(
+        Qt.Key.Key_Escape
+    ),
+    window,
+)
+
+escape_shortcut.setContext(
+    Qt.ShortcutContext.ApplicationShortcut
+)
+
+escape_shortcut.activated.connect(
+    lambda: hide_window("hide")
+)
+
+
+send("ready")
+
+sys.exit(
+    app.exec()
+)

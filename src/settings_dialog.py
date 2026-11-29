@@ -378,8 +378,8 @@ class SettingsDialog(QDialog):
         outside = behaviour.get("close_on_outside", {})
 
         self.unload_check = QCheckBox(
-            "Unload the web page when the panel is hidden "
-            "(reloads on open; saves little memory on its own)"
+            "Stop the panel when it is hidden (saves about 150 MB while "
+            "hidden; reopening takes a few seconds)"
         )
         self.unload_check.setChecked(
             behaviour.get("unload_when_hidden", False)

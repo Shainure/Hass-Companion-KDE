@@ -29,7 +29,7 @@ It is a cut-down, Linux-first take on [HASS.Agent](https://github.com/LAB02-Rese
 
 - **First run.** The app asks for your Home Assistant address. You can change it later in Settings.
 - **Panel shortcut.** Bind a key combination to show or hide the panel at one of nine screen positions (corners, edges and centre), chosen on a 3×3 picker in Settings.
-- **Behaviour (optional).** Unload the web page after the panel is hidden, with a delay (default 5 s, 0 = immediately). Close the panel on an outside click, separately for panels opened from the tray icon and from a shortcut. All of these are off by default.
+- **Behaviour (optional).** Stop the panel process after it is hidden, with a delay (default 5 s, 0 = immediately). This frees about 150 MB while hidden, and reopening takes a few seconds. Close the panel on an outside click, separately for panels opened from the tray icon and from a shortcut. All of these are off by default.
 - **Icon.** The tray and window icon are your own instance's Home Assistant favicon, fetched at runtime and cached in `~/.cache/hass-companion`. The Home Assistant logo is not part of this repository.
 
 ## Requirements
@@ -73,6 +73,10 @@ Settings and shortcut bindings are stored in `~/.config/hass-companion/config.js
 The Home Assistant access token is stored in **KWallet** (the KDE secret store) by default for new setups. You can choose "Config file" instead in Settings → Home Assistant → Token stored in. In that case the token is in plain text in the config file, and any program running as your user can read it.
 
 The Home Assistant login cookies for the panel are kept by the web engine in `~/.local/share/HASS Companion`. They are not encrypted.
+
+## How it is built
+
+The tray process (`src/main.py`) owns the tray icon, the menu, Settings, the shortcuts and the config. It uses about 90 MB. The Home Assistant panel runs in a separate process (`src/panel.py`), started on the first click or shortcut. The two talk over stdin and stdout.
 
 ## Project status
 
