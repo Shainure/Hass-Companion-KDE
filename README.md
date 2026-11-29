@@ -72,7 +72,7 @@ Settings and shortcut bindings are stored in `~/.config/hass-companion/config.js
 
 The Home Assistant access token is stored in **KWallet** (the KDE secret store) by default for new setups. You can choose "Config file" instead in Settings → Home Assistant → Token stored in. In that case the token is in plain text in the config file, and any program running as your user can read it.
 
-The Home Assistant login cookies for the panel are kept by the web engine in `~/.local/share/hass-companion` (or the WebEngine profile location). They are not encrypted.
+The Home Assistant login cookies for the panel are kept by the web engine in `~/.local/share/HASS Companion`. They are not encrypted.
 
 ## Project status
 
