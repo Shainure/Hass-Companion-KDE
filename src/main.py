@@ -700,16 +700,24 @@ def open_settings():
 
     global settings_dialog
 
-    if settings_dialog is not None and settings_dialog.isVisible():
+    if settings_dialog is not None:
 
-        settings_dialog.raise_()
-        settings_dialog.activateWindow()
-        return
+        try:
+            if settings_dialog.isVisible():
+                settings_dialog.raise_()
+                settings_dialog.activateWindow()
+                return
+        except RuntimeError:
+            # The dialog was deleted after it closed.
+            pass
 
     settings_dialog = SettingsDialog(
         copy.deepcopy(app_config),
         save_app_config,
     )
+
+    # Free the dialog's widgets when it closes; it is rebuilt on next open.
+    settings_dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
 
     settings_dialog.show()
     settings_dialog.raise_()
