@@ -29,6 +29,7 @@ from PySide6.QtCore import (
     QSettings,
     QSocketNotifier,
     QStandardPaths,
+    QTimer,
     QUrl,
     Qt,
 )
@@ -383,6 +384,14 @@ class ResizeOverlay(QWidget):
         self.active = False
         self.edges = set()
 
+        # Resize steps are coalesced: at most one per frame, so the
+        # compositor can apply each move before the next one is computed.
+        self._pending = None
+        self._apply_timer = QTimer(self)
+        self._apply_timer.setSingleShot(True)
+        self._apply_timer.setInterval(16)
+        self._apply_timer.timeout.connect(self._apply_pending)
+
         # Distance from the pointer to the grabbed edge, so the
         # edge does not jump when the drag starts.
         self.grab_left = 0
@@ -594,10 +603,21 @@ class ResizeOverlay(QWidget):
 
         self.show_size()
 
+    def _apply_pending(self):
+
+        if self.active and self._pending is not None:
+
+            pos, self._pending = self._pending, None
+
+            self.continue_resize(pos)
+
     def finish_resize(self):
 
         if not self.active:
             return
+
+        self._apply_timer.stop()
+        self._apply_pending()
 
         self.active = False
         self.edges.clear()
@@ -665,7 +685,10 @@ class ResizeOverlay(QWidget):
 
         if self.active:
 
-            self.continue_resize(pos)
+            self._pending = pos
+
+            if not self._apply_timer.isActive():
+                self._apply_timer.start()
 
         else:
 
