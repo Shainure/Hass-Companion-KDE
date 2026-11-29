@@ -7,6 +7,7 @@ app_log.install()
 
 from PySide6.QtCore import (
     QEvent,
+    QTimer,
     QObject,
     QPoint,
     QSettings,
@@ -41,6 +42,7 @@ from PySide6.QtWebEngineWidgets import (
 )
 
 import copy
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 import config
@@ -75,6 +77,9 @@ TARGET_SCREEN = "DP-2"
 # Distance from the top edge of the screen to the panel and menu.
 # The top bar is floating, so this must clear it. Tune for your bar.
 PANEL_TOP_OFFSET = 56
+
+# Gap from the screen edge for panel positions that are not under the bar.
+EDGE_MARGIN = 20
 
 # Width of the edge strips that start a resize.
 RESIZE_BORDER = 24
@@ -336,6 +341,32 @@ def default_click_point():
         geometry.center().x(),
         geometry.y(),
     )
+
+
+def place_at_position(name):
+    """Place the panel at one of the nine screen positions."""
+
+    vertical, horizontal = ha_client.POSITION_CODES[name]
+
+    geometry = default_screen.geometry()
+
+    width = window.width()
+    height = window.height()
+
+    x = {
+        "left": geometry.x() + EDGE_MARGIN,
+        "center": geometry.x() + (geometry.width() - width) // 2,
+        "right": geometry.x() + geometry.width() - width - EDGE_MARGIN,
+    }[horizontal]
+
+    y = {
+        # Top row sits below the floating top bar.
+        "top": geometry.y() + PANEL_TOP_OFFSET,
+        "middle": geometry.y() + (geometry.height() - height) // 2,
+        "bottom": geometry.y() + geometry.height() - height - EDGE_MARGIN,
+    }[vertical]
+
+    set_panel_origin(default_screen, x, y)
 
 
 place_window(*default_click_point())
@@ -688,6 +719,22 @@ class WindowResizeWatcher(QObject):
 
             resize_overlay.update_geometry()
 
+        elif event.type() == QEvent.Type.WindowDeactivate:
+
+            # Focus moved elsewhere: a click outside the panel.
+            behaviour = app_config["behaviour"]["close_on_outside"]
+
+            if (
+                window.isVisible()
+                and behaviour.get(panel_opened_by, False)
+            ):
+
+                global last_outside_hide
+
+                last_outside_hide = time.monotonic()
+
+                hide_window()
+
         return False
 
 
@@ -774,18 +821,43 @@ def ask_url_then(callback):
     url_dialog.activateWindow()
 
 
-def show_at(x, y):
+# Where the panel was last opened from: "tray" or "shortcut".
+panel_opened_by = None
 
-    global last_click
+# Set when the panel was hidden by an outside click, so the tray click
+# that caused it does not reopen the panel straight away.
+last_outside_hide = 0.0
+
+page_discarded = False
+
+unload_timer = QTimer(app)
+unload_timer.setSingleShot(True)
+unload_timer.timeout.connect(lambda: unload_page())
+
+
+def show_panel(source, click=None, position=None):
+
+    global last_click, panel_opened_by
 
     if not app_config["ha_url"]:
 
-        ask_url_then(lambda: show_at(x, y))
+        ask_url_then(lambda: show_panel(source, click, position))
         return
 
-    last_click = (x, y)
+    panel_opened_by = source
 
-    place_window(x, y)
+    if click is not None:
+
+        last_click = click
+        place_window(*click)
+
+    else:
+
+        place_at_position(position)
+
+    unload_timer.stop()
+
+    resume_page()
 
     window.show()
 
@@ -796,6 +868,11 @@ def show_at(x, y):
     window.raise_()
 
     window.activateWindow()
+
+
+def show_at(x, y):
+
+    show_panel("tray", click=(x, y))
 
 
 def hide_window():
@@ -810,10 +887,17 @@ def hide_window():
 
     window.hide()
 
+    schedule_unload()
+
 
 def toggle_at(x, y):
 
     tray_menu.hide()
+
+    # The tray click may have been caused by an outside-click hide.
+    if time.monotonic() - last_outside_hide < 0.6:
+
+        return
 
     if window.isVisible():
 
@@ -822,6 +906,67 @@ def toggle_at(x, y):
     else:
 
         show_at(x, y)
+
+
+def toggle_position(position):
+
+    if window.isVisible():
+
+        hide_window()
+
+    else:
+
+        show_panel("shortcut", position=position)
+
+
+def schedule_unload():
+    """Discard the web page after a delay, if the option is on."""
+
+    behaviour = app_config["behaviour"]
+
+    if not behaviour["unload_when_hidden"]:
+        return
+
+    delay = max(0, int(behaviour["unload_delay"]))
+
+    if delay == 0:
+
+        unload_page()
+
+    else:
+
+        unload_timer.start(delay * 1000)
+
+
+def unload_page():
+
+    global page_discarded
+
+    if window.isVisible():
+        return
+
+    page.setLifecycleState(
+        QWebEnginePage.LifecycleState.Discarded
+    )
+
+    page_discarded = True
+
+
+def resume_page():
+
+    global page_discarded
+
+    if page.lifecycleState() != QWebEnginePage.LifecycleState.Active:
+
+        page.setLifecycleState(
+            QWebEnginePage.LifecycleState.Active
+        )
+
+    if page_discarded:
+
+        # A discarded page is not reliably redrawn, so load it again.
+        window.reload()
+        page_discarded = False
 
 
 # ============================================================
@@ -1027,6 +1172,11 @@ def run_binding(action_id):
 
     entity_id, _sep, action = action_id.rpartition("__")
 
+    if entity_id == ha_client.PANEL_DOMAIN:
+
+        toggle_position(action.split(":", 1)[-1])
+        return
+
     cfg = app_config
 
     if not cfg["token"]:
@@ -1109,6 +1259,12 @@ def save_app_config(new_config):
     config.save(app_config)
 
     apply_shortcuts()
+
+    # Apply the lazy-loading setting to the panel's current state.
+    unload_timer.stop()
+
+    if not window.isVisible():
+        schedule_unload()
 
     if app_config["ha_url"] != old_url and app_config["ha_url"]:
 

@@ -28,6 +28,8 @@ It is a cut-down, Linux-first take on [HASS.Agent](https://github.com/LAB02-Rese
   | Buttons, Input buttons | Press |
 
 - **First run.** The app asks for your Home Assistant address. You can change it later in Settings.
+- **Panel shortcut.** Bind a key combination to show or hide the panel at one of nine screen positions (corners, edges and centre), chosen on a 3×3 picker in Settings.
+- **Behaviour (optional).** Unload the web page after the panel is hidden, with a delay (default 5 s, 0 = immediately). Close the panel on an outside click, separately for panels opened from the tray icon and from a shortcut. All of these are off by default.
 - **Icon.** The tray and window icon are your own instance's Home Assistant favicon, fetched at runtime and cached in `~/.cache/hass-companion`. The Home Assistant logo is not part of this repository.
 
 ## Requirements

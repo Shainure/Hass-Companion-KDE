@@ -8,6 +8,8 @@ from PySide6.QtGui import QIcon, QKeySequence
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
+    QButtonGroup,
+    QCheckBox,
     QComboBox,
     QCompleter,
     QDialog,
@@ -21,6 +23,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QSizePolicy,
+    QSpinBox,
     QStyle,
     QTableWidget,
     QTableWidgetItem,
@@ -165,6 +168,102 @@ class SettingsDialog(QDialog):
         add_layout.addLayout(add_grid)
         add_layout.addLayout(add_buttons)
 
+        # --- Panel shortcut: show or hide at one of nine positions ---
+
+        self.position_buttons = {}
+        self._position_group = QButtonGroup(self)
+        self._position_group.setExclusive(True)
+
+        arrows = {
+            "top-left": "↖", "top-center": "↑", "top-right": "↗",
+            "middle-left": "←", "center": "•", "middle-right": "→",
+            "bottom-left": "↙", "bottom-center": "↓", "bottom-right": "↘",
+        }
+
+        picker = QGridLayout()
+        picker.setSpacing(4)
+
+        for position, arrow in arrows.items():
+
+            vertical, horizontal = ha_client.POSITION_CODES[position]
+
+            button = QPushButton(arrow)
+            button.setCheckable(True)
+            button.setFixedSize(44, 36)
+            button.setToolTip(ha_client.POSITION_LABELS[position])
+
+            picker.addWidget(
+                button,
+                {"top": 0, "middle": 1, "bottom": 2}[vertical],
+                {"left": 0, "center": 1, "right": 2}[horizontal],
+            )
+
+            self._position_group.addButton(button)
+            self.position_buttons[position] = button
+
+        self.position_buttons["top-center"].setChecked(True)
+
+        self.panel_keys = QKeySequenceEdit()
+        self.panel_keys.setMinimumWidth(200)
+
+        self.panel_add_button = QPushButton("Add panel shortcut")
+
+        panel_side = QVBoxLayout()
+        panel_side.addWidget(QLabel("Shortcut"))
+        panel_side.addWidget(self.panel_keys)
+        panel_side.addStretch(1)
+        panel_side.addWidget(self.panel_add_button)
+
+        panel_row = QHBoxLayout()
+        panel_row.addLayout(picker)
+        panel_row.addSpacing(16)
+        panel_row.addLayout(panel_side, 1)
+
+        panel_box = QGroupBox("Panel shortcut (show or hide at a position)")
+        panel_box.setLayout(panel_row)
+
+        # --- Behaviour ------------------------------------------
+
+        behaviour = config.get("behaviour", {})
+        outside = behaviour.get("close_on_outside", {})
+
+        self.unload_check = QCheckBox(
+            "Unload the web page when the panel is hidden (saves memory)"
+        )
+        self.unload_check.setChecked(
+            behaviour.get("unload_when_hidden", False)
+        )
+
+        self.unload_delay = QSpinBox()
+        self.unload_delay.setRange(0, 3600)
+        self.unload_delay.setSuffix(" s")
+        self.unload_delay.setValue(behaviour.get("unload_delay", 5))
+        self.unload_delay.setToolTip("0 unloads immediately on hide")
+
+        self.outside_tray = QCheckBox(
+            "Close the panel on an outside click (opened from the tray icon)"
+        )
+        self.outside_tray.setChecked(outside.get("tray", False))
+
+        self.outside_shortcut = QCheckBox(
+            "Close the panel on an outside click (opened by a shortcut)"
+        )
+        self.outside_shortcut.setChecked(outside.get("shortcut", False))
+
+        delay_row = QHBoxLayout()
+        delay_row.addWidget(QLabel("Unload after"))
+        delay_row.addWidget(self.unload_delay)
+        delay_row.addStretch(1)
+
+        behaviour_layout = QVBoxLayout()
+        behaviour_layout.addWidget(self.unload_check)
+        behaviour_layout.addLayout(delay_row)
+        behaviour_layout.addWidget(self.outside_tray)
+        behaviour_layout.addWidget(self.outside_shortcut)
+
+        behaviour_box = QGroupBox("Behaviour")
+        behaviour_box.setLayout(behaviour_layout)
+
         # --- Shortcuts table (the main area) ---------------------
 
         self.table = QTableWidget(0, 3)
@@ -220,7 +319,9 @@ class SettingsDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.addWidget(connection_box)
         layout.addWidget(add_box)
+        layout.addWidget(panel_box)
         layout.addWidget(bindings_box, 1)
+        layout.addWidget(behaviour_box)
         layout.addWidget(self.status)
         layout.addLayout(buttons)
 
@@ -232,6 +333,15 @@ class SettingsDialog(QDialog):
             self._refresh_entities
         )
         self.add_button.clicked.connect(self._add_or_update)
+        self.panel_add_button.clicked.connect(self._add_panel_binding)
+        self.unload_check.toggled.connect(self._update_dirty)
+        self.unload_check.toggled.connect(
+            lambda on: self.unload_delay.setEnabled(on)
+        )
+        self.unload_delay.setEnabled(self.unload_check.isChecked())
+        self.unload_delay.valueChanged.connect(self._update_dirty)
+        self.outside_tray.toggled.connect(self._update_dirty)
+        self.outside_shortcut.toggled.connect(self._update_dirty)
         self.cancel_edit_button.clicked.connect(self._clear_form)
         self.table.itemSelectionChanged.connect(self._on_selection_changed)
         self.remove_button.clicked.connect(self._remove_selected)
@@ -266,6 +376,14 @@ class SettingsDialog(QDialog):
             "ha_url": self.url_edit.text().strip(),
             "token": self.token_edit.text().strip(),
             "bindings": self._bindings,
+            "behaviour": {
+                "unload_when_hidden": self.unload_check.isChecked(),
+                "unload_delay": self.unload_delay.value(),
+                "close_on_outside": {
+                    "tray": self.outside_tray.isChecked(),
+                    "shortcut": self.outside_shortcut.isChecked(),
+                },
+            },
         }
 
     def _state_json(self):
@@ -511,6 +629,52 @@ class SettingsDialog(QDialog):
 
         self.status.setText(message)
 
+    def _add_panel_binding(self):
+
+        keys = self.panel_keys.keySequence().toString(
+            QKeySequence.SequenceFormat.PortableText
+        )
+
+        if not keys:
+
+            self.status.setText("Press a key combination first.")
+            return
+
+        reason = kwin_hotkeys.reserved_reason(keys)
+
+        if reason:
+
+            self.status.setText(reason)
+            return
+
+        for existing in self._bindings:
+
+            if existing["keys"] == keys:
+
+                self.status.setText(
+                    f"{keys} is already used by {existing['name']}."
+                )
+                return
+
+        position = next(
+            name for name, button in self.position_buttons.items()
+            if button.isChecked()
+        )
+
+        self._bindings.append({
+            "entity": ha_client.PANEL_DOMAIN,
+            "action": f"toggle:{position}",
+            "keys": keys,
+            "name": "Panel",
+        })
+
+        self.panel_keys.clear()
+
+        self._render_table()
+        self._update_dirty()
+
+        self.status.setText("Added. Press Save to apply.")
+
     def _clear_form(self):
 
         self._editing_row = None
@@ -557,6 +721,13 @@ class SettingsDialog(QDialog):
         row = rows[0]
         binding = self._bindings[row]
         domain = binding["entity"].split(".", 1)[0]
+
+        if binding["entity"] == ha_client.PANEL_DOMAIN:
+
+            self.status.setText(
+                "Panel shortcuts are removed and added again to change them."
+            )
+            return
 
         category_index = self.category_combo.findData(domain)
 
@@ -618,11 +789,12 @@ class SettingsDialog(QDialog):
 
             domain = binding["entity"].split(".", 1)[0]
 
-            action_text = (
-                ha_client.action_label(domain, binding["action"])
-                if binding["action"] in ha_client.ACTIONS.get(domain, {})
-                else binding["action"]
-            )
+            try:
+                action_text = ha_client.action_label(
+                    domain, binding["action"]
+                )
+            except (KeyError, IndexError):
+                action_text = binding["action"]
 
             self.table.setItem(
                 row,

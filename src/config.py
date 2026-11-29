@@ -35,6 +35,11 @@ def default_config():
         "ha_url": "",  # set on first run; see url_dialog.py
         "token": "",
         "bindings": [],
+        "behaviour": {
+            "unload_when_hidden": False,
+            "unload_delay": 5,
+            "close_on_outside": {"tray": False, "shortcut": False},
+        },
     }
 
 
@@ -77,6 +82,19 @@ def load():
 
     config = default_config()
     config.update(data)
+
+    # Merge nested behaviour settings so newer keys get their defaults.
+    defaults = default_config()["behaviour"]
+    saved = data.get("behaviour", {})
+
+    behaviour = dict(defaults)
+    behaviour.update({k: v for k, v in saved.items() if k != "close_on_outside"})
+    behaviour["close_on_outside"] = {
+        **defaults["close_on_outside"],
+        **saved.get("close_on_outside", {}),
+    }
+
+    config["behaviour"] = behaviour
 
     return config
 

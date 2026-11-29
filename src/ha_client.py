@@ -58,6 +58,35 @@ ACTIONS = {
 }
 
 
+# Pseudo-domain for the "show or hide the panel" shortcut.
+PANEL_DOMAIN = "panel"
+
+# position name -> (vertical, horizontal)
+POSITION_CODES = {
+    "top-left": ("top", "left"),
+    "top-center": ("top", "center"),
+    "top-right": ("top", "right"),
+    "middle-left": ("middle", "left"),
+    "center": ("middle", "center"),
+    "middle-right": ("middle", "right"),
+    "bottom-left": ("bottom", "left"),
+    "bottom-center": ("bottom", "center"),
+    "bottom-right": ("bottom", "right"),
+}
+
+POSITION_LABELS = {
+    "top-left": "top left",
+    "top-center": "top centre",
+    "top-right": "top right",
+    "middle-left": "middle left",
+    "center": "centre",
+    "middle-right": "middle right",
+    "bottom-left": "bottom left",
+    "bottom-center": "bottom centre",
+    "bottom-right": "bottom right",
+}
+
+
 class HAError(Exception):
     pass
 
@@ -107,6 +136,12 @@ def domain_of(entity_id):
 
 
 def action_label(domain, action):
+
+    if domain == PANEL_DOMAIN:
+
+        position = action.split(":", 1)[-1]
+
+        return f"Show or hide at {POSITION_LABELS[position]}"
 
     return ACTIONS[domain][action][2]
 
