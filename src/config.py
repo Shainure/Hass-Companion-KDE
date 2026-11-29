@@ -41,6 +41,7 @@ def default_config():
             "unload_when_hidden": False,
             "unload_delay": 5,
             "close_on_outside": {"tray": False, "shortcut": False},
+            "taskbar_edge": "top",
         },
     }
 

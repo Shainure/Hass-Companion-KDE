@@ -401,6 +401,21 @@ class SettingsDialog(QDialog):
         )
         self.outside_shortcut.setChecked(outside.get("shortcut", False))
 
+        self.taskbar_edge = QComboBox()
+        for edge in ("top", "bottom", "left", "right"):
+            self.taskbar_edge.addItem(edge.capitalize(), edge)
+        self.taskbar_edge.setCurrentIndex(
+            self.taskbar_edge.findData(behaviour.get("taskbar_edge", "top"))
+        )
+        self.taskbar_edge.setToolTip(
+            "Which screen edge the taskbar is on. The panel opened from the "
+            "tray icon cannot be resized from that edge."
+        )
+        taskbar_row = QHBoxLayout()
+        taskbar_row.addWidget(QLabel("Taskbar edge"))
+        taskbar_row.addWidget(self.taskbar_edge)
+        taskbar_row.addStretch(1)
+
         delay_row = QHBoxLayout()
         delay_row.addWidget(QLabel("Unload after"))
         delay_row.addWidget(self.unload_delay)
@@ -411,6 +426,7 @@ class SettingsDialog(QDialog):
         layout.addLayout(delay_row)
         layout.addWidget(self.outside_tray)
         layout.addWidget(self.outside_shortcut)
+        layout.addLayout(taskbar_row)
 
         box = QGroupBox("Behaviour")
         box.setLayout(layout)
@@ -448,6 +464,7 @@ class SettingsDialog(QDialog):
         self.unload_delay.valueChanged.connect(self._update_dirty)
         self.outside_tray.toggled.connect(self._update_dirty)
         self.outside_shortcut.toggled.connect(self._update_dirty)
+        self.taskbar_edge.currentIndexChanged.connect(self._update_dirty)
 
     # --------------------------------------------------------
     # Remembered size
@@ -501,6 +518,7 @@ class SettingsDialog(QDialog):
                     "tray": self.outside_tray.isChecked(),
                     "shortcut": self.outside_shortcut.isChecked(),
                 },
+                "taskbar_edge": self.taskbar_edge.currentData(),
             },
         }
 

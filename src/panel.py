@@ -359,6 +359,39 @@ place_window(*default_click_point())
 # ============================================================
 
 
+ALL_EDGES = frozenset({"left", "right", "top", "bottom"})
+
+# Edges the user may resize, for the panel as it was opened. Set on show.
+allowed_edges = set(ALL_EDGES)
+
+
+def resize_edges_for(source, position):
+    """Which edges can be resized.
+
+    Opened from the tray icon: every edge except the taskbar's side.
+    Opened by a shortcut at a position: every edge except the sides the
+    panel is anchored to (a corner anchors two sides, the centre none).
+    """
+
+    if source == "tray":
+
+        taskbar = app_config["behaviour"].get("taskbar_edge", "top")
+
+        return set(ALL_EDGES) - {taskbar}
+
+    vertical, horizontal = ha_client.POSITION_CODES[position]
+
+    excluded = set()
+
+    if vertical in ("top", "bottom"):
+        excluded.add(vertical)
+
+    if horizontal in ("left", "right"):
+        excluded.add(horizontal)
+
+    return set(ALL_EDGES) - excluded
+
+
 class ResizeOverlay(QWidget):
     """Transparent strips on the left, right and bottom edges.
 
@@ -400,6 +433,8 @@ class ResizeOverlay(QWidget):
 
         self.start_left = 0
         self.start_right = 0
+        self.start_bottom = 0
+        self.grab_top = 0
 
         self.size_label = QLabel(self)
 
@@ -446,29 +481,18 @@ class ResizeOverlay(QWidget):
 
         border = RESIZE_BORDER
 
+        strips = {
+            "left": (0, 0, min(border, width), height),
+            "right": (max(0, width - border), 0, min(border, width), height),
+            "top": (0, 0, width, min(border, height)),
+            "bottom": (0, max(0, height - border), width, min(border, height)),
+        }
+
         region = QRegion()
 
-        region = region.united(
-            QRegion(0, 0, min(border, width), height)
-        )
+        for edge in allowed_edges:
 
-        region = region.united(
-            QRegion(
-                max(0, width - border),
-                0,
-                min(border, width),
-                height,
-            )
-        )
-
-        region = region.united(
-            QRegion(
-                0,
-                max(0, height - border),
-                width,
-                min(border, height),
-            )
-        )
+            region = region.united(QRegion(*strips[edge]))
 
         self.setMask(region)
 
@@ -480,13 +504,16 @@ class ResizeOverlay(QWidget):
 
         edges = set()
 
-        if position.x() < RESIZE_BORDER:
+        if "left" in allowed_edges and position.x() < RESIZE_BORDER:
             edges.add("left")
 
-        if position.x() >= self.width() - RESIZE_BORDER:
+        if "right" in allowed_edges and position.x() >= self.width() - RESIZE_BORDER:
             edges.add("right")
 
-        if position.y() >= self.height() - RESIZE_BORDER:
+        if "top" in allowed_edges and position.y() < RESIZE_BORDER:
+            edges.add("top")
+
+        if "bottom" in allowed_edges and position.y() >= self.height() - RESIZE_BORDER:
             edges.add("bottom")
 
         return edges
@@ -494,14 +521,15 @@ class ResizeOverlay(QWidget):
     def update_cursor(self, edges):
 
         horizontal = bool(edges & {"left", "right"})
-        vertical = "bottom" in edges
+        vertical = bool(edges & {"top", "bottom"})
 
         if horizontal and vertical:
 
-            if "left" in edges:
-                self.setCursor(Qt.CursorShape.SizeBDiagCursor)
-            else:
+            # Top-left and bottom-right share one diagonal, the others the other.
+            if ("left" in edges) == ("top" in edges):
                 self.setCursor(Qt.CursorShape.SizeFDiagCursor)
+            else:
+                self.setCursor(Qt.CursorShape.SizeBDiagCursor)
 
         elif horizontal:
             self.setCursor(Qt.CursorShape.SizeHorCursor)
@@ -523,6 +551,10 @@ class ResizeOverlay(QWidget):
 
         self.start_left = panel_origin.x()
         self.start_right = panel_origin.x() + window.width()
+        self.start_bottom = panel_origin.y() + window.height()
+
+        if "top" in edges:
+            self.grab_top = pos.y()
 
         if "left" in edges:
             self.grab_left = pos.x()
@@ -542,8 +574,9 @@ class ResizeOverlay(QWidget):
         pointer_y = panel_origin.y() + pos.y()
 
         left = panel_origin.x()
-        right = left + window.width()
         top = panel_origin.y()
+        right = left + window.width()
+        bottom = top + window.height()
 
         if "left" in self.edges:
 
@@ -566,19 +599,31 @@ class ResizeOverlay(QWidget):
                 left + MIN_WIDTH,
             )
 
-        height = window.height()
+        if "top" in self.edges:
+
+            top = min(
+                pointer_y - self.grab_top,
+                self.start_bottom - MIN_HEIGHT,
+            )
+
+            top = max(
+                top,
+                panel_screen.geometry().y(),
+            )
+
+            bottom = self.start_bottom
 
         if "bottom" in self.edges:
 
-            height = max(
-                pointer_y + self.grab_bottom - top,
-                MIN_HEIGHT,
+            bottom = max(
+                pointer_y + self.grab_bottom,
+                top + MIN_HEIGHT,
             )
 
         width = right - left
+        height = bottom - top
 
-
-        if left != panel_origin.x():
+        if left != panel_origin.x() or top != panel_origin.y():
 
             set_panel_origin(
                 panel_screen,
@@ -843,10 +888,15 @@ def watch_child_widgets():
 
 def show_panel(source, click=None, position=None):
 
-    global panel_opened_by, was_activated
+    global panel_opened_by, was_activated, allowed_edges
 
     panel_opened_by = source
     was_activated = False
+
+    allowed_edges = resize_edges_for(
+        source,
+        None if click is not None else position,
+    )
 
     if click is not None:
         place_window(*click)
