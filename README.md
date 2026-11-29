@@ -32,19 +32,29 @@ It is a cut-down, Linux-first take on [HASS.Agent](https://github.com/LAB02-Rese
 
 ## Requirements
 
-- KDE Plasma 6 on Wayland (tested on Plasma 6.8 with Qt 6.12).
-- System packages: `pyside6`, `shiboken6`, `layer-shell-qt`, `qt6-webengine`. Use the distribution's PySide6, not pip wheels, so its Qt version matches the system Qt.
-- A Home Assistant instance and a long-lived access token (your profile → Security → Long-lived access tokens).
+- KDE Plasma 6 on Wayland. **Only tested on CachyOS** (Arch-based) with Plasma 6.8 and Qt 6.12. Other distributions are untested.
+- System packages (Arch names): `pyside6`, `shiboken6`, `layer-shell-qt`, `qt6-webengine`, `python`, `gcc`, `pkgconf`. Use the distribution's PySide6, not pip wheels, so its Qt version matches the system Qt.
+- A Home Assistant instance. For normal use, signing in to Home Assistant in the panel is enough.
+- A long-lived access token is **only needed for shortcuts**: the Settings window uses it to list your entities and to run actions. Create one in your Home Assistant profile under Security → Long-lived access tokens. The app does not need it to show the dashboard.
 
-## Running
+## Build and run
+
+Run these from the repository root.
 
 ```sh
+# 1. Python environment that uses the system PySide6 (must match the system Qt)
 python3 -m venv --system-site-packages .venv
+
+# 2. Native bridge for layer-shell placement
 g++ -std=c++17 -shared -fPIC src/layershell_bridge.cpp \
     $(pkg-config --cflags --libs Qt6Gui) -I/usr/include \
     -lLayerShellQtInterface -o libhass_layershell.so
+
+# 3. Start the app
 ./hass-companion
 ```
+
+There is no test suite. To rebuild after changing `src/layershell_bridge.cpp`, repeat step 2.
 
 The app starts hidden. Click the tray icon to open the panel. The first click asks for your Home Assistant address.
 

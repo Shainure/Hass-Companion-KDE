@@ -2,3 +2,4 @@ libhass_layershell.so
 .venv/
 __pycache__/
 layershell_test
+CLAUDE.md
