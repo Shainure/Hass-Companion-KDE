@@ -122,8 +122,15 @@ class SettingsDialog(QDialog):
         content_layout.setSpacing(8)
 
         content_layout.addWidget(self._build_connection())
-        content_layout.addWidget(self._build_new_shortcut())
-        content_layout.addWidget(self._build_table())
+        shortcuts_box = QGroupBox(
+            "Shortcuts (click one to edit it, tick On to enable)"
+        )
+        shortcuts_layout = QVBoxLayout(shortcuts_box)
+        shortcuts_layout.addWidget(self._build_new_shortcut())
+        shortcuts_layout.addWidget(self._divider())
+        shortcuts_layout.addWidget(self._build_table())
+
+        content_layout.addWidget(shortcuts_box)
         content_layout.addWidget(self._build_panel())
         content_layout.addWidget(self._build_behaviour(config))
         content_layout.addStretch(1)
@@ -166,6 +173,20 @@ class SettingsDialog(QDialog):
     # --------------------------------------------------------
     # Layout pieces
     # --------------------------------------------------------
+
+    def _divider(self):
+
+        line = QFrame()
+        line.setFrameShape(QFrame.Shape.HLine)
+        line.setFrameShadow(QFrame.Shadow.Sunken)
+
+        # Breathing room above and below the line.
+        holder = QWidget()
+        layout = QVBoxLayout(holder)
+        layout.setContentsMargins(0, 10, 0, 10)
+        layout.addWidget(line)
+
+        return holder
 
     def _build_connection(self):
 
@@ -270,7 +291,7 @@ class SettingsDialog(QDialog):
         layout.addLayout(grid)
         layout.addLayout(buttons)
 
-        box = QGroupBox("New shortcut")
+        box = QWidget()
         box.setLayout(layout)
         return box
 
@@ -374,7 +395,7 @@ class SettingsDialog(QDialog):
         layout.addWidget(self.table)
         layout.addLayout(buttons)
 
-        box = QGroupBox("Shortcuts (click one to edit it, tick On to enable)")
+        box = QWidget()
         box.setLayout(layout)
         return box
 
@@ -484,48 +505,23 @@ class SettingsDialog(QDialog):
         size_row.addWidget(self.restore_size_button)
         size_row.addStretch(1)
 
-        def group(title, rows):
+        layout = QVBoxLayout()
 
-            layout = QVBoxLayout()
+        layout.addWidget(self.autostart_check)
+        layout.addWidget(self._divider())
+        layout.addLayout(taskbar_row)
+        layout.addWidget(self._divider())
+        layout.addLayout(size_row)
+        layout.addWidget(self.resize_check)
+        layout.addWidget(self._divider())
+        layout.addWidget(self.outside_tray)
+        layout.addWidget(self.outside_shortcut)
+        layout.addWidget(self.unload_check)
+        layout.addLayout(delay_row)
 
-            for row in rows:
-
-                if isinstance(row, QHBoxLayout):
-                    layout.addLayout(row)
-                else:
-                    layout.addWidget(row)
-
-            box = QGroupBox(title)
-            box.setLayout(layout)
-            return box
-
-        startup = group("Start-up", [self.autostart_check])
-
-        taskbar = group("Taskbar", [taskbar_row])
-
-        panel_size = group(
-            "Panel size and resizing",
-            [size_row, self.resize_check],
-        )
-
-        panel_behaviour = group(
-            "Panel behaviour",
-            [
-                self.outside_tray,
-                self.outside_shortcut,
-                self.unload_check,
-                delay_row,
-            ],
-        )
-
-        container = QWidget()
-        container_layout = QVBoxLayout(container)
-        container_layout.setContentsMargins(0, 0, 0, 0)
-
-        for box in (startup, taskbar, panel_size, panel_behaviour):
-            container_layout.addWidget(box)
-
-        return container
+        box = QGroupBox("Behaviour")
+        box.setLayout(layout)
+        return box
 
     # --------------------------------------------------------
     # Signals
