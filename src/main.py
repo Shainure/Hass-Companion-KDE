@@ -164,6 +164,7 @@ def ask_url_then(callback):
 class PanelProcess(QObject):
 
     outside_hidden = Signal()
+    size_changed = Signal(int, int)
 
     def __init__(self, parent):
 
@@ -250,6 +251,18 @@ class PanelProcess(QObject):
 
         self.schedule_unload()
 
+    def resize(self, width, height):
+        """Set the panel's size now, and remember it for the next start."""
+
+        if self.running():
+
+            self._write(f"resize {width} {height}")
+
+        settings = QSettings(ORG_NAME, APP_NAME)
+        settings.setValue("window/width", width)
+        settings.setValue("window/height", height)
+        settings.sync()
+
     def restore_size(self):
 
         if self.running():
@@ -308,6 +321,12 @@ class PanelProcess(QObject):
 
             line, self._buffer = self._buffer.split("\n", 1)
 
+            if line.startswith("size "):
+
+                width, height = (int(part) for part in line.split()[1:])
+
+                self.size_changed.emit(width, height)
+
             if line.startswith("hidden"):
 
                 print(f"Panel {line}", flush=True)
@@ -361,6 +380,19 @@ def _on_outside_hidden():
 
 
 panel.outside_hidden.connect(_on_outside_hidden)
+
+
+def _on_panel_size(width, height):
+
+    if settings_dialog is not None:
+
+        try:
+            settings_dialog.set_panel_size(width, height)
+        except RuntimeError:
+            pass
+
+
+panel.size_changed.connect(_on_panel_size)
 
 
 def show_at(x, y):
@@ -686,7 +718,13 @@ def save_app_config(new_config):
 
     old_url = app_config["ha_url"]
 
+    # The size is kept in QSettings, where the panel reads it.
+    size = new_config.pop("window_size", None)
+
     app_config = new_config
+
+    if size is not None:
+        panel.resize(*size)
 
     # Raises if the token cannot be saved (for example KWallet is locked).
     config.save(app_config)

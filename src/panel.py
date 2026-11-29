@@ -373,6 +373,9 @@ def resize_edges_for(source, position):
     panel is anchored to (a corner anchors two sides, the centre none).
     """
 
+    if not app_config["behaviour"].get("resize_enabled", True):
+        return set()
+
     if source == "tray":
 
         taskbar = app_config["behaviour"].get("taskbar_edge", "top")
@@ -661,6 +664,9 @@ class ResizeOverlay(QWidget):
 
         save_window_size()
 
+        # Tell the tray process, so an open Settings window can follow.
+        send(f"size {window.width()} {window.height()}")
+
         self.hide_size()
 
     # --------------------------------------------------------
@@ -859,6 +865,9 @@ def restore_default_size():
 
 panel_opened_by = None
 
+# Where the panel was last shown at a position (None when shown by a click).
+panel_position = None
+
 # Set when the user clicks inside the panel. Losing focus only counts as
 # an outside click after that: the compositor can move focus by itself
 # shortly after the panel opens.
@@ -888,15 +897,13 @@ def watch_child_widgets():
 
 def show_panel(source, click=None, position=None):
 
-    global panel_opened_by, was_activated, allowed_edges
+    global panel_opened_by, was_activated, allowed_edges, panel_position
 
     panel_opened_by = source
+    panel_position = None if click is not None else position
     was_activated = False
 
-    allowed_edges = resize_edges_for(
-        source,
-        None if click is not None else position,
-    )
+    allowed_edges = resize_edges_for(source, panel_position)
 
     if click is not None:
         place_window(*click)
@@ -936,11 +943,17 @@ def hide_window(reason="hide"):
 
 def apply_config(new_config):
 
-    global app_config
+    global app_config, allowed_edges
 
     old_url = app_config.get("ha_url", "")
 
     app_config = new_config
+
+    allowed_edges = resize_edges_for(
+        panel_opened_by or "tray",
+        panel_position,
+    )
+    resize_overlay.update_mask()
 
     if app_config["ha_url"] and app_config["ha_url"] != old_url:
 
@@ -980,6 +993,19 @@ def handle_command(line):
     elif command == "restore":
 
         restore_default_size()
+
+    elif command == "resize":
+
+        width, height = (int(part) for part in argument.split())
+
+        window.resize(
+            max(MIN_WIDTH, width),
+            max(MIN_HEIGHT, height),
+        )
+
+        resize_overlay.update_geometry()
+
+        save_window_size()
 
     elif command == "quit":
 

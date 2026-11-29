@@ -5,6 +5,12 @@ from concurrent.futures import ThreadPoolExecutor
 
 from PySide6.QtCore import QObject, QSettings, Qt, Signal
 from PySide6.QtGui import QIcon, QKeySequence
+from constants import (
+    DEFAULT_HEIGHT,
+    DEFAULT_WIDTH,
+    MIN_HEIGHT,
+    MIN_WIDTH,
+)
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -433,12 +439,45 @@ class SettingsDialog(QDialog):
         delay_row.addWidget(self.unload_delay)
         delay_row.addStretch(1)
 
+        self.resize_check = QCheckBox(
+            "Allow resizing the panel with the mouse"
+        )
+        self.resize_check.setChecked(behaviour.get("resize_enabled", True))
+
+        # The panel's size, also settable here. It starts from the size the
+        # panel was last left at; it is kept in QSettings.
+        remembered = QSettings(ORG_NAME, APP_NAME)
+
+        self.width_spin = QSpinBox()
+        self.width_spin.setRange(MIN_WIDTH, 8000)
+        self.width_spin.setSuffix(" px")
+        self.width_spin.setValue(
+            remembered.value("window/width", DEFAULT_WIDTH, type=int)
+        )
+
+        self.height_spin = QSpinBox()
+        self.height_spin.setRange(MIN_HEIGHT, 4500)
+        self.height_spin.setSuffix(" px")
+        self.height_spin.setValue(
+            remembered.value("window/height", DEFAULT_HEIGHT, type=int)
+        )
+
+        size_row = QHBoxLayout()
+        size_row.addWidget(QLabel("Panel size: width"))
+        size_row.addWidget(self.width_spin)
+        size_row.addSpacing(12)
+        size_row.addWidget(QLabel("height"))
+        size_row.addWidget(self.height_spin)
+        size_row.addStretch(1)
+
         layout = QVBoxLayout()
         layout.addWidget(self.unload_check)
         layout.addLayout(delay_row)
         layout.addWidget(self.outside_tray)
         layout.addWidget(self.outside_shortcut)
         layout.addLayout(taskbar_row)
+        layout.addWidget(self.resize_check)
+        layout.addLayout(size_row)
 
         box = QGroupBox("Behaviour")
         box.setLayout(layout)
@@ -478,6 +517,9 @@ class SettingsDialog(QDialog):
         self.outside_shortcut.toggled.connect(self._update_dirty)
         self.taskbar_edge.currentIndexChanged.connect(self._update_dirty)
         self.taskbar_thickness.valueChanged.connect(self._update_dirty)
+        self.resize_check.toggled.connect(self._update_dirty)
+        self.width_spin.valueChanged.connect(self._update_dirty)
+        self.height_spin.valueChanged.connect(self._update_dirty)
 
     # --------------------------------------------------------
     # Remembered size
@@ -515,12 +557,32 @@ class SettingsDialog(QDialog):
     # Dirty tracking: Save is enabled only when something changed
     # --------------------------------------------------------
 
+    def set_panel_size(self, width, height):
+        """Show a size the panel reports, without marking the dialog dirty."""
+
+        self.width_spin.blockSignals(True)
+        self.height_spin.blockSignals(True)
+
+        self.width_spin.setValue(width)
+        self.height_spin.setValue(height)
+
+        self.width_spin.blockSignals(False)
+        self.height_spin.blockSignals(False)
+
+        # Same size in the saved state, so unsaved edits elsewhere remain.
+        saved = json.loads(self._saved_state)
+        saved["window_size"] = [width, height]
+        self._saved_state = json.dumps(saved, sort_keys=True)
+
+        self._update_dirty()
+
     def _state(self):
 
         return {
             "ha_url": self.url_edit.text().strip(),
             "token": self.token_edit.text().strip(),
             "token_storage": self.storage_combo.currentData(),
+            "window_size": [self.width_spin.value(), self.height_spin.value()],
             "bindings": self._bindings + (
                 [self._panel_state()] if self._panel_state() else []
             ),
@@ -533,6 +595,7 @@ class SettingsDialog(QDialog):
                 },
                 "taskbar_edge": self.taskbar_edge.currentData(),
                 "taskbar_thickness": self.taskbar_thickness.value(),
+                "resize_enabled": self.resize_check.isChecked(),
             },
         }
 

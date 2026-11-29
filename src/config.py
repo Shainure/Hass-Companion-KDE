@@ -43,6 +43,7 @@ def default_config():
             "close_on_outside": {"tray": False, "shortcut": False},
             "taskbar_edge": "top",
             "taskbar_thickness": 56,
+            "resize_enabled": True,
         },
     }
 
