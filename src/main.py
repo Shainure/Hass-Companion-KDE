@@ -7,15 +7,12 @@ from PySide6.QtCore import (
     QPoint,
     QSettings,
     QStandardPaths,
-    QTimer,
     QUrl,
     Qt,
 )
 
 from PySide6.QtGui import (
-    QAction,
-    QCursor,
-    QIcon,
+    QGuiApplication,
     QKeySequence,
     QRegion,
     QShortcut,
@@ -24,8 +21,8 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import (
     QApplication,
     QLabel,
-    QMenu,
-    QSystemTrayIcon,
+    QPushButton,
+    QVBoxLayout,
     QWidget,
 )
 
@@ -39,6 +36,7 @@ from PySide6.QtWebEngineWidgets import (
 )
 
 from layershell_bridge import configure_window
+from tray_item import TrayItem
 
 
 # ============================================================
@@ -53,12 +51,17 @@ DEFAULT_HEIGHT = 650
 MIN_WIDTH = 400
 MIN_HEIGHT = 300
 
+# Screen used when no tray click has happened yet.
 TARGET_SCREEN = "DP-2"
 
-TOP_MARGIN = 20
-RIGHT_MARGIN = 20
+# Distance from the top edge of the screen to the panel and menu.
+# The top bar is floating, so this must clear it. Tune for your bar.
+PANEL_TOP_OFFSET = 56
 
+# Width of the edge strips that start a resize.
 RESIZE_BORDER = 24
+
+MENU_WIDTH = 240
 
 APP_NAME = "HASS Companion"
 ORG_NAME = "HASS Companion"
@@ -120,53 +123,22 @@ profile.setPersistentCookiesPolicy(
     QWebEngineProfile.PersistentCookiesPolicy.ForcePersistentCookies
 )
 
-print(
-    f"WebEngine storage: {webengine_path}"
-)
-
-print(
-    f"WebEngine off-the-record: "
-    f"{profile.isOffTheRecord()}"
-)
-
-print(
-    "WebEngine cookies policy: "
-    f"{profile.persistentCookiesPolicy()}"
-)
-
 
 # ============================================================
-# Target screen
+# Default screen
 # ============================================================
 
-target_screen = None
+default_screen = None
 
 for screen in app.screens():
 
     if screen.name() == TARGET_SCREEN:
-        target_screen = screen
+        default_screen = screen
         break
 
-if target_screen is None:
+if default_screen is None:
 
-    target_screen = app.primaryScreen()
-
-if target_screen is None:
-
-    print(
-        "ERROR: No screen available.",
-        file=sys.stderr,
-    )
-
-    sys.exit(1)
-
-screen_geometry = target_screen.geometry()
-
-print(
-    f"Target screen: "
-    f"{target_screen.name()} "
-    f"{screen_geometry.getRect()}"
-)
+    default_screen = app.primaryScreen()
 
 
 # ============================================================
@@ -214,24 +186,9 @@ saved_height = settings.value(
     type=int,
 )
 
-saved_width = max(
-    MIN_WIDTH,
-    saved_width,
-)
-
-saved_height = max(
-    MIN_HEIGHT,
-    saved_height,
-)
-
 window.resize(
-    saved_width,
-    saved_height,
-)
-
-print(
-    "Window size: "
-    f"{window.width()}x{window.height()}"
+    max(MIN_WIDTH, saved_width),
+    max(MIN_HEIGHT, saved_height),
 )
 
 
@@ -263,62 +220,441 @@ if qt_window is None:
 
 
 # ============================================================
-# LayerShell
+# Panel placement
+#
+# panel_origin is the panel's top-left in global screen
+# coordinates. It is tracked here because Wayland does not
+# expose the global pointer position to the app.
 # ============================================================
 
-try:
+panel_screen = None
+panel_origin = QPoint()
 
+
+def set_panel_origin(screen, global_x, global_y):
+    """Move the panel so its top-left is at global (x, y)."""
+
+    global panel_screen, panel_origin
+
+    panel_screen = screen
+
+    panel_origin = QPoint(
+        global_x,
+        global_y,
+    )
+
+    geometry = screen.geometry()
+
+    # Layer-shell margins are relative to the screen's top-left.
     configure_window(
         qt_window,
-        target_screen,
-        top_margin=TOP_MARGIN,
-        right_margin=RIGHT_MARGIN,
+        screen,
+        left_margin=global_x - geometry.x(),
+        top_margin=global_y - geometry.y(),
+        on_demand_keyboard=True,
     )
 
-except Exception as exc:
 
-    print(
-        "ERROR: Could not configure LayerShellQt: "
-        f"{exc}",
-        file=sys.stderr,
+def place_window(x, y):
+    """Anchor the panel under the tray click at global (x, y)."""
+
+    screen = QGuiApplication.screenAt(
+        QPoint(x, y)
+    ) or default_screen
+
+    geometry = screen.geometry()
+
+    left = (
+        x
+        - window.width() // 2
     )
 
-    sys.exit(1)
+    left = max(
+        geometry.x(),
+        min(
+            left,
+            geometry.right() - window.width(),
+        ),
+    )
+
+    set_panel_origin(
+        screen,
+        left,
+        geometry.y() + PANEL_TOP_OFFSET,
+    )
+
+
+def default_click_point():
+    """Top-centre of the default screen, used without a tray click."""
+
+    geometry = default_screen.geometry()
+
+    return (
+        geometry.center().x(),
+        geometry.y(),
+    )
+
+
+place_window(*default_click_point())
 
 
 # ============================================================
-# Size indicator
+# Resize overlay
 # ============================================================
 
-size_label = QLabel()
+class ResizeOverlay(QWidget):
+    """Transparent strips on the left, right and bottom edges.
 
-size_label.setWindowFlags(
-    Qt.WindowType.Tool
-    | Qt.WindowType.FramelessWindowHint
-    | Qt.WindowType.WindowStaysOnTopHint
-)
-
-size_label.setAttribute(
-    Qt.WidgetAttribute.WA_TransparentForMouseEvents
-)
-
-size_label.setAlignment(
-    Qt.AlignmentFlag.AlignCenter
-)
-
-size_label.setStyleSheet(
+    Pointer positions are converted to global coordinates with
+    panel_origin, so the edge can move while it is being dragged.
     """
-    QLabel {
-        background: rgba(0, 0, 0, 190);
-        color: white;
-        border-radius: 6px;
-        padding: 6px 12px;
-        font-size: 14px;
-    }
-    """
+
+    def __init__(self):
+
+        super().__init__(window)
+
+        self.setMouseTracking(True)
+
+        self.setAttribute(
+            Qt.WidgetAttribute.WA_NoSystemBackground,
+            True,
+        )
+
+        self.setStyleSheet(
+            "background: transparent;"
+        )
+
+        self.active = False
+        self.edges = set()
+
+        # Distance from the pointer to the grabbed edge, so the
+        # edge does not jump when the drag starts.
+        self.grab_left = 0
+        self.grab_right = 0
+        self.grab_bottom = 0
+
+        self.start_left = 0
+        self.start_right = 0
+
+        self.size_label = QLabel(self)
+
+        self.size_label.setAttribute(
+            Qt.WidgetAttribute.WA_TransparentForMouseEvents
+        )
+
+        self.size_label.setAlignment(
+            Qt.AlignmentFlag.AlignCenter
+        )
+
+        self.size_label.setStyleSheet(
+            """
+            QLabel {
+                background: rgba(0, 0, 0, 190);
+                color: white;
+                border-radius: 6px;
+                padding: 6px 12px;
+                font-size: 14px;
+            }
+            """
+        )
+
+        self.size_label.hide()
+
+    # --------------------------------------------------------
+    # Geometry
+    # --------------------------------------------------------
+
+    def update_geometry(self):
+
+        self.setGeometry(
+            window.rect()
+        )
+
+        self.update_mask()
+
+        self.raise_()
+
+    def update_mask(self):
+
+        width = max(1, self.width())
+        height = max(1, self.height())
+
+        border = RESIZE_BORDER
+
+        region = QRegion()
+
+        region = region.united(
+            QRegion(0, 0, min(border, width), height)
+        )
+
+        region = region.united(
+            QRegion(
+                max(0, width - border),
+                0,
+                min(border, width),
+                height,
+            )
+        )
+
+        region = region.united(
+            QRegion(
+                0,
+                max(0, height - border),
+                width,
+                min(border, height),
+            )
+        )
+
+        self.setMask(region)
+
+    # --------------------------------------------------------
+    # Edges and cursor
+    # --------------------------------------------------------
+
+    def edges_at(self, position):
+
+        edges = set()
+
+        if position.x() < RESIZE_BORDER:
+            edges.add("left")
+
+        if position.x() >= self.width() - RESIZE_BORDER:
+            edges.add("right")
+
+        if position.y() >= self.height() - RESIZE_BORDER:
+            edges.add("bottom")
+
+        return edges
+
+    def update_cursor(self, edges):
+
+        horizontal = bool(edges & {"left", "right"})
+        vertical = "bottom" in edges
+
+        if horizontal and vertical:
+
+            if "left" in edges:
+                self.setCursor(Qt.CursorShape.SizeBDiagCursor)
+            else:
+                self.setCursor(Qt.CursorShape.SizeFDiagCursor)
+
+        elif horizontal:
+            self.setCursor(Qt.CursorShape.SizeHorCursor)
+
+        elif vertical:
+            self.setCursor(Qt.CursorShape.SizeVerCursor)
+
+        else:
+            self.unsetCursor()
+
+    # --------------------------------------------------------
+    # Resize
+    # --------------------------------------------------------
+
+    def begin_resize(self, pos, edges):
+
+        self.active = True
+        self.edges = set(edges)
+
+        self.start_left = panel_origin.x()
+        self.start_right = panel_origin.x() + window.width()
+
+        if "left" in edges:
+            self.grab_left = pos.x()
+
+        if "right" in edges:
+            self.grab_right = window.width() - pos.x()
+
+        if "bottom" in edges:
+            self.grab_bottom = window.height() - pos.y()
+
+        self.show_size()
+
+    def continue_resize(self, pos):
+
+        # Global pointer position from the panel origin.
+        pointer_x = panel_origin.x() + pos.x()
+        pointer_y = panel_origin.y() + pos.y()
+
+        left = panel_origin.x()
+        right = left + window.width()
+        top = panel_origin.y()
+
+        if "left" in self.edges:
+
+            left = min(
+                pointer_x - self.grab_left,
+                self.start_right - MIN_WIDTH,
+            )
+
+            left = max(
+                left,
+                panel_screen.geometry().x(),
+            )
+
+            right = self.start_right
+
+        if "right" in self.edges:
+
+            right = max(
+                pointer_x + self.grab_right,
+                left + MIN_WIDTH,
+            )
+
+        height = window.height()
+
+        if "bottom" in self.edges:
+
+            height = max(
+                pointer_y + self.grab_bottom - top,
+                MIN_HEIGHT,
+            )
+
+        width = right - left
+
+        if left != panel_origin.x():
+
+            set_panel_origin(
+                panel_screen,
+                left,
+                top,
+            )
+
+        window.resize(
+            width,
+            height,
+        )
+
+        self.update_geometry()
+
+        self.show_size()
+
+    def finish_resize(self):
+
+        if not self.active:
+            return
+
+        self.active = False
+        self.edges.clear()
+
+        save_window_size()
+
+        self.hide_size()
+
+    # --------------------------------------------------------
+    # Size label (drawn inside the window)
+    # --------------------------------------------------------
+
+    def show_size(self):
+
+        self.size_label.setText(
+            f"{window.width()} × {window.height()}"
+        )
+
+        self.size_label.adjustSize()
+
+        self.size_label.move(
+            self.width()
+            - self.size_label.width()
+            - 16,
+            self.height()
+            - self.size_label.height()
+            - 16,
+        )
+
+        self.size_label.show()
+
+        self.size_label.raise_()
+
+    def hide_size(self):
+
+        self.size_label.hide()
+
+    # --------------------------------------------------------
+    # Mouse events
+    # --------------------------------------------------------
+
+    def mousePressEvent(self, event):
+
+        if event.button() != Qt.MouseButton.LeftButton:
+
+            event.ignore()
+            return
+
+        pos = event.position().toPoint()
+
+        edges = self.edges_at(pos)
+
+        if edges:
+
+            self.begin_resize(pos, edges)
+
+            event.accept()
+            return
+
+        event.ignore()
+
+    def mouseMoveEvent(self, event):
+
+        pos = event.position().toPoint()
+
+        if self.active:
+
+            self.continue_resize(pos)
+
+        else:
+
+            self.update_cursor(
+                self.edges_at(pos)
+            )
+
+        event.accept()
+
+    def mouseReleaseEvent(self, event):
+
+        if event.button() == Qt.MouseButton.LeftButton:
+
+            self.finish_resize()
+
+            event.accept()
+            return
+
+        event.ignore()
+
+    def resizeEvent(self, event):
+
+        self.update_mask()
+
+        super().resizeEvent(event)
+
+
+resize_overlay = ResizeOverlay()
+
+resize_overlay.update_geometry()
+
+
+# ============================================================
+# Window event watcher
+# ============================================================
+
+class WindowResizeWatcher(QObject):
+
+    def eventFilter(self, obj, event):
+
+        if event.type() == QEvent.Type.Resize:
+
+            resize_overlay.update_geometry()
+
+        return False
+
+
+resize_watcher = WindowResizeWatcher(
+    app
 )
 
-size_label.hide()
+window.installEventFilter(
+    resize_watcher
+)
 
 
 # ============================================================
@@ -346,11 +682,6 @@ def save_window_size():
 
 def restore_default_size():
 
-    print(
-        "Restoring default window size: "
-        f"{DEFAULT_WIDTH}x{DEFAULT_HEIGHT}"
-    )
-
     if resize_overlay.active:
         resize_overlay.finish_resize()
 
@@ -363,566 +694,31 @@ def restore_default_size():
 
     resize_overlay.update_geometry()
 
-    if window.isVisible():
-        window.raise_()
-        resize_overlay.raise_()
-
-    print(
-        "Window size restored: "
-        f"{window.width()}x{window.height()}"
-    )
-
-
-# ============================================================
-# Resize overlay
-# ============================================================
-
-class ResizeOverlay(QWidget):
-
-    def __init__(self):
-
-        super().__init__(window)
-
-        self.setMouseTracking(True)
-
-        self.setAttribute(
-            Qt.WidgetAttribute.WA_NoSystemBackground,
-            True,
-        )
-
-        self.setStyleSheet(
-            "background: transparent;"
-        )
-
-        self.active = False
-        self.resize_edges = set()
-
-        # Mouse position at resize start.
-        self.start_mouse = QPoint()
-
-        # Window size at resize start.
-        self.start_width = 0
-        self.start_height = 0
-
-        # These are the only values used to calculate
-        # resize deltas.
-        #
-        # We deliberately DO NOT use screen geometry.
-        #
-        # LayerShell owns the actual window position.
-        self.start_window_x = 0
-        self.start_window_y = 0
-
-        self.last_width = 0
-        self.last_height = 0
-
-        self.resize_timer = QTimer(self)
-
-        self.resize_timer.setInterval(8)
-
-        self.resize_timer.timeout.connect(
-            self.poll_resize
-        )
-
-    # --------------------------------------------------------
-    # Resize mask
-    # --------------------------------------------------------
-
-    def update_mask(self):
-
-        width = max(
-            1,
-            self.width(),
-        )
-
-        height = max(
-            1,
-            self.height(),
-        )
-
-        border = RESIZE_BORDER
-
-        region = QRegion()
-
-        # Left edge.
-        region = region.united(
-            QRegion(
-                0,
-                0,
-                min(border, width),
-                height,
-            )
-        )
-
-        # Bottom edge.
-        region = region.united(
-            QRegion(
-                0,
-                max(
-                    0,
-                    height - border,
-                ),
-                width,
-                min(
-                    border,
-                    height,
-                ),
-            )
-        )
-
-        self.setMask(region)
-
-    # --------------------------------------------------------
-    # Keep overlay on window.
-    # --------------------------------------------------------
-
-    def update_geometry(self):
-
-        self.setGeometry(
-            window.rect()
-        )
-
-        self.update_mask()
-
-        self.raise_()
-
-    # --------------------------------------------------------
-    # Determine resize edges.
-    # --------------------------------------------------------
-
-    def edges_at(self, position):
-
-        edges = set()
-
-        if position.x() <= RESIZE_BORDER:
-
-            edges.add("left")
-
-        if position.y() >= (
-            self.height() - RESIZE_BORDER
-        ):
-
-            edges.add("bottom")
-
-        return edges
-
-    # --------------------------------------------------------
-    # Cursor shape.
-    # --------------------------------------------------------
-
-    def update_cursor(self, edges):
-
-        if (
-            "left" in edges
-            and "bottom" in edges
-        ):
-
-            self.setCursor(
-                Qt.CursorShape.SizeBDiagCursor
-            )
-
-        elif "left" in edges:
-
-            self.setCursor(
-                Qt.CursorShape.SizeHorCursor
-            )
-
-        elif "bottom" in edges:
-
-            self.setCursor(
-                Qt.CursorShape.SizeVerCursor
-            )
-
-        else:
-
-            self.unsetCursor()
-
-    # --------------------------------------------------------
-    # Start resize.
-    # --------------------------------------------------------
-
-    def begin_resize(self, edges):
-
-        if not edges:
-            return
-
-        global_mouse = QCursor.pos()
-
-        self.active = True
-
-        self.resize_edges = set(edges)
-
-        self.start_mouse = QPoint(
-            global_mouse
-        )
-
-        self.start_width = window.width()
-
-        self.start_height = window.height()
-
-        # ----------------------------------------------------
-        # IMPORTANT
-        #
-        # Capture the actual window position at resize start.
-        #
-        # Do NOT use screen_geometry.right().
-        #
-        # The LayerShell surface is already anchored to the
-        # top-right. We only need mouse DELTAS from this point.
-        # ----------------------------------------------------
-
-        global_window_position = (
-            window.mapToGlobal(
-                QPoint(0, 0)
-            )
-        )
-
-        self.start_window_x = (
-            global_window_position.x()
-        )
-
-        self.start_window_y = (
-            global_window_position.y()
-        )
-
-        self.last_width = (
-            self.start_width
-        )
-
-        self.last_height = (
-            self.start_height
-        )
-
-        print(
-            "Resize started: "
-            f"size="
-            f"{self.start_width}x"
-            f"{self.start_height} "
-            f"edges={edges} "
-            f"mouse="
-            f"{global_mouse.x()},"
-            f"{global_mouse.y()} "
-            f"window="
-            f"{self.start_window_x},"
-            f"{self.start_window_y}"
-        )
-
-        self.show_size()
-
-        self.resize_timer.start()
-
-    # --------------------------------------------------------
-    # Poll global cursor and resize.
-    # --------------------------------------------------------
-
-    def poll_resize(self):
-
-        if not self.active:
-            return
-
-        global_mouse = QCursor.pos()
-
-        new_width = (
-            self.start_width
-        )
-
-        new_height = (
-            self.start_height
-        )
-
-        # ----------------------------------------------------
-        # LEFT EDGE
-        #
-        # Moving the mouse LEFT makes the window wider.
-        #
-        # Moving the mouse RIGHT makes the window narrower.
-        #
-        # We calculate ONLY the movement since resize started.
-        #
-        # This is independent of the monitor's virtual-desktop
-        # coordinates.
-        # ----------------------------------------------------
-
-        if "left" in self.resize_edges:
-
-            delta_x = (
-                global_mouse.x()
-                - self.start_mouse.x()
-            )
-
-            new_width = (
-                self.start_width
-                - delta_x
-            )
-
-            new_width = max(
-                MIN_WIDTH,
-                new_width,
-            )
-
-        # ----------------------------------------------------
-        # BOTTOM EDGE
-        #
-        # Moving down makes the window taller.
-        # Moving up makes it shorter.
-        # ----------------------------------------------------
-
-        if "bottom" in self.resize_edges:
-
-            delta_y = (
-                global_mouse.y()
-                - self.start_mouse.y()
-            )
-
-            new_height = (
-                self.start_height
-                + delta_y
-            )
-
-            new_height = max(
-                MIN_HEIGHT,
-                new_height,
-            )
-
-        # ----------------------------------------------------
-        # Prevent useless resize calls.
-        # ----------------------------------------------------
-
-        if (
-            new_width == self.last_width
-            and new_height == self.last_height
-        ):
-
-            return
-
-        self.last_width = new_width
-
-        self.last_height = new_height
-
-        window.resize(
-            new_width,
-            new_height,
-        )
-
-        self.update_geometry()
-
-        self.show_size()
-
-        print(
-            "Resize update: "
-            f"mouse="
-            f"{global_mouse.x()},"
-            f"{global_mouse.y()} "
-            f"size="
-            f"{new_width}x"
-            f"{new_height}"
-        )
-
-    # --------------------------------------------------------
-    # Finish resize.
-    # --------------------------------------------------------
-
-    def finish_resize(self):
-
-        if not self.active:
-            return
-
-        global_mouse = QCursor.pos()
-
-        self.resize_timer.stop()
-
-        self.active = False
-
-        self.resize_edges.clear()
-
-        save_window_size()
-
-        print(
-            "Resize finished: "
-            f"size="
-            f"{window.width()}x"
-            f"{window.height()} "
-            f"mouse="
-            f"{global_mouse.x()},"
-            f"{global_mouse.y()}"
-        )
-
-        self.unsetCursor()
-
-        self.hide_size()
-
-    # --------------------------------------------------------
-    # Size indicator.
-    # --------------------------------------------------------
-
-    def show_size(self):
-
-        size_label.setText(
-            f"{window.width()} × "
-            f"{window.height()}"
-        )
-
-        size_label.adjustSize()
-
-        cursor = QCursor.pos()
-
-        size_label.move(
-            cursor.x()
-            - size_label.width() // 2,
-            cursor.y()
-            - size_label.height()
-            - 20,
-        )
-
-        size_label.show()
-
-        size_label.raise_()
-
-    def hide_size(self):
-
-        size_label.hide()
-
-    # --------------------------------------------------------
-    # Mouse press.
-    # --------------------------------------------------------
-
-    def mousePressEvent(self, event):
-
-        if (
-            event.button()
-            != Qt.MouseButton.LeftButton
-        ):
-
-            event.ignore()
-            return
-
-        edges = self.edges_at(
-            event.position().toPoint()
-        )
-
-        if edges:
-
-            self.begin_resize(edges)
-
-            event.accept()
-
-            return
-
-        event.ignore()
-
-    # --------------------------------------------------------
-    # Mouse move.
-    # --------------------------------------------------------
-
-    def mouseMoveEvent(self, event):
-
-        if self.active:
-
-            event.accept()
-
-            return
-
-        edges = self.edges_at(
-            event.position().toPoint()
-        )
-
-        self.update_cursor(edges)
-
-        event.accept()
-
-    # --------------------------------------------------------
-    # Mouse release.
-    # --------------------------------------------------------
-
-    def mouseReleaseEvent(self, event):
-
-        if (
-            event.button()
-            == Qt.MouseButton.LeftButton
-        ):
-
-            self.finish_resize()
-
-            event.accept()
-
-            return
-
-        event.ignore()
-
-    # --------------------------------------------------------
-    # Overlay resize.
-    # --------------------------------------------------------
-
-    def resizeEvent(self, event):
-
-        self.update_mask()
-
-        super().resizeEvent(event)
-
-
-resize_overlay = ResizeOverlay()
-
-resize_overlay.setGeometry(
-    window.rect()
-)
-
-resize_overlay.update_mask()
-
-
-# ============================================================
-# Window event watcher
-# ============================================================
-
-class WindowResizeWatcher(QObject):
-
-    def eventFilter(self, obj, event):
-
-        if event.type() == QEvent.Type.Resize:
-
-            resize_overlay.update_geometry()
-
-            if resize_overlay.active:
-
-                resize_overlay.show_size()
-
-        return False
-
-
-resize_watcher = WindowResizeWatcher(
-    app
-)
-
-window.installEventFilter(
-    resize_watcher
-)
-
 
 # ============================================================
 # Show / hide
 # ============================================================
 
-def show_window():
+last_click = None
 
-    print(
-        "Showing HASS Companion"
-    )
+
+def show_at(x, y):
+
+    global last_click
+
+    last_click = (x, y)
+
+    place_window(x, y)
 
     window.show()
 
-    resize_overlay.show()
-
     resize_overlay.update_geometry()
+
+    resize_overlay.show()
 
     window.raise_()
 
-    resize_overlay.raise_()
-
     window.activateWindow()
-
-    print(
-        "Window geometry after show: "
-        f"{window.geometry().getRect()}"
-    )
 
 
 def hide_window():
@@ -938,7 +734,9 @@ def hide_window():
     window.hide()
 
 
-def toggle_window():
+def toggle_at(x, y):
+
+    tray_menu.hide()
 
     if window.isVisible():
 
@@ -946,7 +744,7 @@ def toggle_window():
 
     else:
 
-        show_window()
+        show_at(x, y)
 
 
 # ============================================================
@@ -970,82 +768,161 @@ escape_shortcut.activated.connect(
 
 
 # ============================================================
-# System tray
+# Tray menu (layer-shell popup under the tray icon)
 # ============================================================
 
-tray = QSystemTrayIcon(
-    QIcon.fromTheme("computer")
-)
+class TrayMenu(QWidget):
+    """Small layer-shell popup placed under the tray icon.
 
-tray.setToolTip(
-    APP_NAME
-)
+    A QMenu cannot be placed on Wayland (the compositor positions
+    top-level popups), so this is a plain window placed like the panel.
+    It hides when it loses focus or after an item is chosen.
+    """
 
-menu = QMenu()
+    def __init__(self, items):
 
-open_action = QAction(
-    "Open Home Assistant",
-    menu,
-)
+        super().__init__(
+            None,
+            Qt.WindowType.Tool
+            | Qt.WindowType.FramelessWindowHint,
+        )
 
-restore_action = QAction(
-    "Restore Default Size",
-    menu,
-)
+        layout = QVBoxLayout(self)
 
-quit_action = QAction(
-    "Quit",
-    menu,
-)
+        layout.setContentsMargins(6, 6, 6, 6)
 
-menu.addAction(
-    open_action
-)
+        layout.setSpacing(2)
 
-menu.addSeparator()
+        for label, callback in items:
 
-menu.addAction(
-    restore_action
-)
+            button = QPushButton(label)
 
-menu.addSeparator()
+            button.setFlat(True)
 
-menu.addAction(
-    quit_action
-)
+            button.clicked.connect(
+                lambda _checked=False, cb=callback: self.run(cb)
+            )
 
-tray.setContextMenu(
-    menu
-)
+            layout.addWidget(button)
+
+        self.setFixedWidth(MENU_WIDTH)
+
+        self.setStyleSheet(
+            """
+            TrayMenu {
+                background: rgba(30, 30, 30, 240);
+                border-radius: 8px;
+            }
+            QPushButton {
+                color: white;
+                text-align: left;
+                padding: 6px 10px;
+                border-radius: 4px;
+            }
+            QPushButton:hover {
+                background: rgba(255, 255, 255, 40);
+            }
+            """
+        )
+
+        # Creates the native QWindow so LayerShell can attach to it.
+        self.winId()
+
+    def run(self, callback):
+
+        self.hide()
+
+        callback()
+
+    def event(self, event):
+
+        if event.type() == QEvent.Type.WindowDeactivate:
+
+            self.hide()
+
+        return super().event(event)
+
+    def keyPressEvent(self, event):
+
+        if event.key() == Qt.Key.Key_Escape:
+
+            self.hide()
+            return
+
+        super().keyPressEvent(event)
+
+
+def show_tray_menu(x, y):
+
+    if tray_menu.isVisible():
+
+        tray_menu.hide()
+        return
+
+    screen = QGuiApplication.screenAt(
+        QPoint(x, y)
+    ) or default_screen
+
+    geometry = screen.geometry()
+
+    left = (
+        x
+        - tray_menu.width() // 2
+    )
+
+    left = max(
+        geometry.x(),
+        min(
+            left,
+            geometry.right() - tray_menu.width(),
+        ),
+    )
+
+    configure_window(
+        tray_menu.windowHandle(),
+        screen,
+        left_margin=left - geometry.x(),
+        top_margin=geometry.y() + PANEL_TOP_OFFSET - geometry.y(),
+        on_demand_keyboard=True,
+    )
+
+    tray_menu.show()
+
+    tray_menu.activateWindow()
+
+
+tray_menu = TrayMenu([
+    (
+        "Open Home Assistant",
+        lambda: show_at(*(last_click or default_click_point())),
+    ),
+    (
+        "Restore Default Size",
+        restore_default_size,
+    ),
+    (
+        "Quit",
+        app.quit,
+    ),
+])
+
 
 # ============================================================
-# Tray activation
+# System tray (StatusNotifierItem, receives click position)
 # ============================================================
 
-def tray_activated(reason):
-
-    if (
-        reason
-        == QSystemTrayIcon.ActivationReason.Trigger
-    ):
-
-        toggle_window()
-
+tray = TrayItem(
+    "hass-companion",
+    APP_NAME,
+    "computer",
+)
 
 tray.activated.connect(
-    tray_activated
+    toggle_at
 )
 
-open_action.triggered.connect(
-    show_window
-)
-
-restore_action.triggered.connect(
-    restore_default_size
-)
-
-quit_action.triggered.connect(
-    app.quit
+tray.context_requested.connect(
+    show_tray_menu
 )
 
 
@@ -1059,12 +936,8 @@ app.aboutToQuit.connect(
 
 
 # ============================================================
-# Start
+# Start (hidden until the tray icon is clicked)
 # ============================================================
-
-tray.show()
-
-show_window()
 
 sys.exit(
     app.exec()

@@ -6,11 +6,17 @@
 
 extern "C" {
 
+// Anchors the window to the top-left of its screen and offsets it by
+// (left_margin, top_margin) pixels. The caller places the window under
+// the tray icon, so no right/bottom anchoring is used. When
+// on_demand_keyboard is non-zero the surface can take keyboard focus
+// on demand (needed for popups that close on focus loss).
 int hass_layershell_configure(
     void *window_ptr,
     void *screen_ptr,
+    int left_margin,
     int top_margin,
-    int right_margin)
+    int on_demand_keyboard)
 {
     if (!window_ptr) {
         return 1;
@@ -36,15 +42,21 @@ int hass_layershell_configure(
 
     LayerShellQt::Window::Anchors anchors;
     anchors |= LayerShellQt::Window::AnchorTop;
-    anchors |= LayerShellQt::Window::AnchorRight;
+    anchors |= LayerShellQt::Window::AnchorLeft;
 
     layer_window->setAnchors(anchors);
 
     layer_window->setMargins(
-        QMargins(0, top_margin, right_margin, 0)
+        QMargins(left_margin, top_margin, 0, 0)
     );
 
     layer_window->setExclusiveZone(-1);
+
+    layer_window->setKeyboardInteractivity(
+        on_demand_keyboard
+            ? LayerShellQt::Window::KeyboardInteractivityOnDemand
+            : LayerShellQt::Window::KeyboardInteractivityNone
+    );
 
     return 0;
 }
