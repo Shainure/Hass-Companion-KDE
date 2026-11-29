@@ -68,9 +68,11 @@ The app writes its output to `~/.cache/hass-companion/app.log`, including every 
 
 ## Configuration and security
 
-Settings, the access token and the shortcut bindings are stored in `~/.config/hass-companion/config.json`, with permissions `600`. The file is outside the repository and is never committed.
+Settings and shortcut bindings are stored in `~/.config/hass-companion/config.json`, with permissions `600`. The file is outside the repository and is never committed.
 
-The token is stored in plain text on your disk. Any program running as your user can read it. Storing it in KWallet is planned as an alternative.
+The Home Assistant access token is stored in **KWallet** (the KDE secret store) by default for new setups. You can choose "Config file" instead in Settings → Home Assistant → Token stored in. In that case the token is in plain text in the config file, and any program running as your user can read it.
+
+The Home Assistant login cookies for the panel are kept by the web engine in `~/.local/share/hass-companion` (or the WebEngine profile location). They are not encrypted.
 
 ## Project status
 

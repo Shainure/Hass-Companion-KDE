@@ -19,6 +19,7 @@ import os
 from pathlib import Path
 
 import ha_client
+import secret_store
 
 
 CONFIG_DIR = (
@@ -34,6 +35,7 @@ def default_config():
     return {
         "ha_url": "",  # set on first run; see url_dialog.py
         "token": "",
+        "token_storage": "file",
         "bindings": [],
         "behaviour": {
             "unload_when_hidden": False,
@@ -76,12 +78,33 @@ def _migrate(data):
 def load():
 
     if not CONFIG_PATH.exists():
-        return default_config()
+
+        config = default_config()
+
+        # A brand-new setup keeps the token in KWallet when it is available.
+        if secret_store.available():
+            config["token_storage"] = "kwallet"
+
+        return config
 
     data = _migrate(json.loads(CONFIG_PATH.read_text()))
 
     config = default_config()
     config.update(data)
+
+    if config["token_storage"] == "kwallet":
+
+        try:
+
+            config["token"] = secret_store.get_token()
+
+        except secret_store.SecretStoreError as exc:
+
+            print(
+                f"Token could not be read from KWallet: {exc}",
+                flush=True,
+            )
+            config["token"] = ""
 
     # Merge nested behaviour settings so newer keys get their defaults.
     defaults = default_config()["behaviour"]
@@ -100,6 +123,27 @@ def load():
 
 
 def save(config):
+    """Write settings. The token goes to KWallet when that is selected.
+
+    Raises secret_store.SecretStoreError if the token cannot be saved to
+    KWallet, so the caller can show the error instead of losing it.
+    """
+
+    data = dict(config)
+
+    if config.get("token_storage") == "kwallet":
+
+        secret_store.set_token(config.get("token", ""))
+
+        data["token"] = ""
+
+    elif secret_store.available():
+
+        # Switched back to the file: remove the wallet copy.
+        try:
+            secret_store.delete_token()
+        except secret_store.SecretStoreError:
+            pass
 
     CONFIG_DIR.mkdir(
         parents=True,
@@ -113,7 +157,7 @@ def save(config):
     )
 
     with os.fdopen(fd, "w") as handle:
-        json.dump(config, handle, indent=2)
+        json.dump(data, handle, indent=2)
 
     # os.open keeps the mode only for new files.
     os.chmod(CONFIG_PATH, 0o600)

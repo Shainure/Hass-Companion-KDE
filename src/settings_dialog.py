@@ -37,6 +37,7 @@ from PySide6.QtWidgets import (
 
 import ha_client
 import kwin_hotkeys
+import secret_store
 
 
 ORG_NAME = "HASS Companion"
@@ -78,6 +79,7 @@ class SettingsDialog(QDialog):
 
         self._config_url = config["ha_url"]
         self._config_token = config["token"]
+        self._config_storage = config.get("token_storage", "file")
 
         # entity_id -> {"entity_id", "name", "domain"}
         self._entities = {}
@@ -173,6 +175,16 @@ class SettingsDialog(QDialog):
         )
         self.reload_button.setToolTip("Reload entities")
 
+        self.storage_combo = QComboBox()
+        self.storage_combo.addItem("KWallet (recommended)", "kwallet")
+        self.storage_combo.addItem("Config file (permissions 600)", "file")
+        self.storage_combo.setCurrentIndex(
+            self.storage_combo.findData(self._config_storage)
+        )
+        if not secret_store.available():
+            self.storage_combo.model().item(0).setEnabled(False)
+            self.storage_combo.setToolTip("KWallet is not running")
+
         grid = QGridLayout()
         grid.addWidget(QLabel("URL"), 0, 0)
         grid.addWidget(self.url_edit, 0, 1)
@@ -180,6 +192,8 @@ class SettingsDialog(QDialog):
         grid.addWidget(QLabel("Access token"), 1, 0)
         grid.addWidget(self.token_edit, 1, 1)
         grid.addWidget(self.reload_button, 1, 2)
+        grid.addWidget(QLabel("Token stored in"), 2, 0)
+        grid.addWidget(self.storage_combo, 2, 1)
         grid.setColumnStretch(1, 1)
 
         box = QGroupBox("Home Assistant")
@@ -418,6 +432,7 @@ class SettingsDialog(QDialog):
         self.cancel_button.clicked.connect(self.reject)
         self.url_edit.textChanged.connect(self._update_dirty)
         self.token_edit.textChanged.connect(self._update_dirty)
+        self.storage_combo.currentIndexChanged.connect(self._update_dirty)
         self.unload_check.toggled.connect(self._update_dirty)
         self.unload_check.toggled.connect(
             lambda on: self.unload_delay.setEnabled(on)
@@ -468,6 +483,7 @@ class SettingsDialog(QDialog):
         return {
             "ha_url": self.url_edit.text().strip(),
             "token": self.token_edit.text().strip(),
+            "token_storage": self.storage_combo.currentData(),
             "bindings": self._bindings,
             "behaviour": {
                 "unload_when_hidden": self.unload_check.isChecked(),
