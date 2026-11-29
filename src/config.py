@@ -7,15 +7,18 @@ Shape:
     {
       "ha_url": "https://...",
       "token": "long-lived access token",
-      "shortcuts": {
-        "script.some_name": {"keys": "Meta+Alt+F12", "name": "Friendly"}
-      }
+      "bindings": [
+        {"entity": "light.kitchen", "action": "toggle",
+         "keys": "Meta+Alt+F9", "name": "Kitchen"}
+      ]
     }
 """
 
 import json
 import os
 from pathlib import Path
+
+import ha_client
 
 
 CONFIG_DIR = (
@@ -31,8 +34,38 @@ def default_config():
     return {
         "ha_url": "",  # set on first run; see url_dialog.py
         "token": "",
-        "shortcuts": {},
+        "bindings": [],
     }
+
+
+def _migrate(data):
+    """Convert the older {"shortcuts": {entity: {keys, name}}} format."""
+
+    if "shortcuts" not in data:
+        return data
+
+    bindings = data.get("bindings", [])
+
+    for entity_id, info in data.pop("shortcuts").items():
+
+        if not info.get("keys"):
+            continue
+
+        domain = entity_id.split(".", 1)[0]
+
+        if domain not in ha_client.ACTIONS:
+            continue
+
+        bindings.append({
+            "entity": entity_id,
+            "action": ha_client.default_action(domain),
+            "keys": info["keys"],
+            "name": info.get("name", entity_id),
+        })
+
+    data["bindings"] = bindings
+
+    return data
 
 
 def load():
@@ -40,7 +73,7 @@ def load():
     if not CONFIG_PATH.exists():
         return default_config()
 
-    data = json.loads(CONFIG_PATH.read_text())
+    data = _migrate(json.loads(CONFIG_PATH.read_text()))
 
     config = default_config()
     config.update(data)

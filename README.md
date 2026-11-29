@@ -1,0 +1,67 @@
+# HASS Companion
+
+A small Linux desktop companion for [Home Assistant](https://www.home-assistant.io/), built with PySide6 for KDE Plasma on Wayland.
+
+It is a cut-down, Linux-first take on [HASS.Agent](https://github.com/LAB02-Research/HASS.Agent), a Windows client for Home Assistant. HASS.Agent was the inspiration for the feature set; this project is not affiliated with it.
+
+## Purpose
+
+- Open your Home Assistant dashboard as a panel that appears under the tray icon, centred on the icon, and stays out of the way.
+- Control entities from anywhere on the desktop with global keyboard shortcuts, including while a game or browser has focus.
+
+## Features
+
+- **Tray panel.** Left-click the tray icon to show or hide the Home Assistant panel. The panel sits just below the top bar, centred on the click.
+- **Tray menu.** Right-click for: Open Home Assistant, Restore Default Size, Shortcuts and settings, and Quit.
+- **Resizable panel.** Drag the left, right or bottom edge. The size is remembered.
+- **Persistent login.** The web session is kept between restarts.
+- **Global shortcuts.** Bind a key combination to an action on an entity. Shortcuts are registered with KDE's global shortcut service, so they work while any other application has focus.
+- **Shortcut settings.** Choose a category, entity, and action, then press the key combination. The list of entities loads automatically when Settings opens.
+- **Supported categories and actions:**
+
+  | Category | Actions |
+  |---|---|
+  | Lights, Switches, Input booleans, Fans, Climate | Toggle, Turn on, Turn off |
+  | Scripts | Run |
+  | Scenes | Activate |
+  | Automations | Trigger, Toggle, Turn on, Turn off |
+  | Buttons, Input buttons | Press |
+
+- **First run.** The app asks for your Home Assistant address. You can change it later in Settings.
+- **Icon.** The tray and window icon are your own instance's Home Assistant favicon, fetched at runtime and cached in `~/.cache/hass-companion`. The Home Assistant logo is not part of this repository.
+
+## Requirements
+
+- KDE Plasma 6 on Wayland (tested on Plasma 6.8 with Qt 6.12).
+- System packages: `pyside6`, `shiboken6`, `layer-shell-qt`, `qt6-webengine`. Use the distribution's PySide6, not pip wheels, so its Qt version matches the system Qt.
+- A Home Assistant instance and a long-lived access token (your profile → Security → Long-lived access tokens).
+
+## Running
+
+```sh
+python3 -m venv --system-site-packages .venv
+g++ -std=c++17 -shared -fPIC src/layershell_bridge.cpp \
+    $(pkg-config --cflags --libs Qt6Gui) -I/usr/include \
+    -lLayerShellQtInterface -o libhass_layershell.so
+./hass-companion
+```
+
+The app starts hidden. Click the tray icon to open the panel. The first click asks for your Home Assistant address.
+
+## Configuration and security
+
+Settings, the access token and the shortcut bindings are stored in `~/.config/hass-companion/config.json`, with permissions `600`. The file is outside the repository and is never committed.
+
+The token is stored in plain text on your disk. Any program running as your user can read it. Storing it in KWallet is planned as an alternative.
+
+## Project status
+
+This is a personal prototype. It is not packaged or tested beyond the author's own setup.
+
+## AI-generated code disclaimer
+
+This project was written with AI assistance (Claude Code). The author has not reviewed all of the code. Read it before relying on it, especially the D-Bus, ctypes and layer-shell parts, and the handling of the access token. Use at your own risk.
+
+## License
+
+Not chosen yet.

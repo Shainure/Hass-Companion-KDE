@@ -8,19 +8,53 @@ import urllib.request
 TIMEOUT_SECONDS = 10
 
 
-# Entity domain -> (service domain, service) used when its shortcut
-# fires. Add a domain here to make its entities selectable.
+# Category (entity domain) -> label shown in Settings.
+CATEGORIES = {
+    "light": "Lights",
+    "switch": "Switches",
+    "input_boolean": "Input booleans",
+    "fan": "Fans",
+    "climate": "Climate",
+    "script": "Scripts",
+    "scene": "Scenes",
+    "automation": "Automations",
+    "button": "Buttons",
+    "input_button": "Input buttons",
+}
+
+
+# Category -> {action key: (service domain, service, label)}.
+# The first action of a category is the default for new bindings.
+ON_OFF_ACTIONS = {
+    "toggle": ("homeassistant", "toggle", "Toggle"),
+    "turn_on": ("homeassistant", "turn_on", "Turn on"),
+    "turn_off": ("homeassistant", "turn_off", "Turn off"),
+}
+
 ACTIONS = {
-    "light": ("homeassistant", "toggle"),
-    "switch": ("homeassistant", "toggle"),
-    "input_boolean": ("homeassistant", "toggle"),
-    "fan": ("homeassistant", "toggle"),
-    "script": ("script", "turn_on"),
-    "scene": ("scene", "turn_on"),
-    "automation": ("automation", "trigger"),
-    "button": ("button", "press"),
-    "input_button": ("input_button", "press"),
-    "climate": ("homeassistant", "toggle"),
+    "light": ON_OFF_ACTIONS,
+    "switch": ON_OFF_ACTIONS,
+    "input_boolean": ON_OFF_ACTIONS,
+    "fan": ON_OFF_ACTIONS,
+    "climate": ON_OFF_ACTIONS,
+    "script": {
+        "run": ("script", "turn_on", "Run"),
+    },
+    "scene": {
+        "activate": ("scene", "turn_on", "Activate"),
+    },
+    "automation": {
+        "trigger": ("automation", "trigger", "Trigger"),
+        "toggle": ("automation", "toggle", "Toggle"),
+        "turn_on": ("automation", "turn_on", "Turn on"),
+        "turn_off": ("automation", "turn_off", "Turn off"),
+    },
+    "button": {
+        "press": ("button", "press", "Press"),
+    },
+    "input_button": {
+        "press": ("input_button", "press", "Press"),
+    },
 }
 
 
@@ -72,8 +106,18 @@ def domain_of(entity_id):
     return entity_id.split(".", 1)[0]
 
 
+def action_label(domain, action):
+
+    return ACTIONS[domain][action][2]
+
+
+def default_action(domain):
+
+    return next(iter(ACTIONS[domain]))
+
+
 def list_entities(base_url, token):
-    """Return [(entity_id, friendly_name)] for entities that have an action."""
+    """Return [{"entity_id", "name", "domain"}] for supported entities."""
 
     states = _request(
         base_url,
@@ -87,32 +131,35 @@ def list_entities(base_url, token):
     for state in states:
 
         entity_id = state.get("entity_id", "")
+        domain = domain_of(entity_id)
 
-        if domain_of(entity_id) not in ACTIONS:
+        if domain not in CATEGORIES:
             continue
 
-        name = (
-            state.get("attributes", {}).get("friendly_name")
-            or entity_id
-        )
+        entities.append({
+            "entity_id": entity_id,
+            "name": (
+                state.get("attributes", {}).get("friendly_name")
+                or entity_id
+            ),
+            "domain": domain,
+        })
 
-        entities.append((entity_id, name))
-
-    return sorted(entities, key=lambda item: item[1].lower())
+    return sorted(entities, key=lambda item: item["name"].lower())
 
 
-def call_entity(base_url, token, entity_id):
-    """Run the action for an entity, chosen by its domain."""
+def call_action(base_url, token, entity_id, action):
+    """Run one action on one entity."""
 
     domain = domain_of(entity_id)
 
-    if domain not in ACTIONS:
+    if action not in ACTIONS.get(domain, {}):
 
         raise HAError(
-            f"no action defined for {domain}"
+            f"{action} is not available for {domain}"
         )
 
-    service_domain, service = ACTIONS[domain]
+    service_domain, service, _label = ACTIONS[domain][action]
 
     _request(
         base_url,

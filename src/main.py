@@ -42,6 +42,7 @@ from concurrent.futures import ThreadPoolExecutor
 import config
 import ha_client
 from global_shortcuts import GlobalShortcuts
+import desktop_entry
 import ha_icon
 from layershell_bridge import configure_window
 from settings_dialog import SettingsDialog
@@ -1008,13 +1009,21 @@ tray.context_requested.connect(
 script_executor = ThreadPoolExecutor(max_workers=2)
 
 hotkeys = GlobalShortcuts(
-    lambda entity_id: run_entity(entity_id)
+    lambda action_id: run_binding(action_id)
 )
 
 bound_shortcuts = set()
 
 
-def run_entity(entity_id):
+def action_id_for(binding):
+    """Stable KDE action name for one entity + action pair."""
+
+    return f"{binding['entity']}__{binding['action']}"
+
+
+def run_binding(action_id):
+
+    entity_id, _sep, action = action_id.rpartition("__")
 
     cfg = app_config
 
@@ -1031,21 +1040,22 @@ def run_entity(entity_id):
 
         try:
 
-            ha_client.call_entity(
+            ha_client.call_action(
                 cfg["ha_url"],
                 cfg["token"],
                 entity_id,
+                action,
             )
 
             print(
-                f"Ran {entity_id}",
+                f"Ran {action} on {entity_id}",
                 flush=True,
             )
 
         except ha_client.HAError as exc:
 
             print(
-                f"{entity_id} failed: {exc}",
+                f"{action} on {entity_id} failed: {exc}",
                 file=sys.stderr,
                 flush=True,
             )
@@ -1054,38 +1064,44 @@ def run_entity(entity_id):
 
 
 def apply_shortcuts():
-    """Bind every configured shortcut and clear removed ones."""
+    """Bind every saved binding and clear the ones that were removed."""
 
     global bound_shortcuts
 
     wanted = {
-        entity_id: info
-        for entity_id, info in app_config["shortcuts"].items()
-        if info.get("keys")
+        action_id_for(binding): binding
+        for binding in app_config["bindings"]
+        if binding.get("keys")
     }
 
-    for entity_id in bound_shortcuts - wanted.keys():
+    for action_id in bound_shortcuts - wanted.keys():
 
         try:
-            hotkeys.bind(entity_id, entity_id, "")
+            hotkeys.bind(action_id, action_id, "")
         except RuntimeError as exc:
             print(
-                f"Could not clear shortcut for {entity_id}: {exc}",
+                f"Could not clear {action_id}: {exc}",
                 file=sys.stderr,
                 flush=True,
             )
 
-    for entity_id, info in wanted.items():
+    for action_id, binding in wanted.items():
+
+        domain = binding["entity"].split(".", 1)[0]
 
         try:
-            hotkeys.bind(
-                entity_id,
-                info.get("name", entity_id),
-                info["keys"],
+            friendly = (
+                f"{binding.get('name', binding['entity'])}: "
+                f"{ha_client.action_label(domain, binding['action'])}"
             )
-        except RuntimeError as exc:
+            hotkeys.bind(
+                action_id,
+                friendly,
+                binding["keys"],
+            )
+        except (RuntimeError, KeyError) as exc:
             print(
-                f"Could not bind {info['keys']} to {entity_id}: {exc}",
+                f"Could not bind {binding['keys']} to {action_id}: {exc}",
                 file=sys.stderr,
                 flush=True,
             )
@@ -1123,6 +1139,12 @@ def open_settings():
 
     global settings_dialog
 
+    if settings_dialog is not None and settings_dialog.isVisible():
+
+        settings_dialog.raise_()
+        settings_dialog.activateWindow()
+        return
+
     settings_dialog = SettingsDialog(
         copy.deepcopy(app_config),
         save_app_config,
@@ -1145,6 +1167,11 @@ app.aboutToQuit.connect(
 # ============================================================
 # Start (hidden until the tray icon is clicked)
 # ============================================================
+
+desktop_entry.ensure(
+    exec_path=str(Path(__file__).resolve().parent.parent / "hass-companion"),
+    icon_path=str(current_icon_path()),
+)
 
 apply_shortcuts()
 

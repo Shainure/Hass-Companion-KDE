@@ -1,0 +1,40 @@
+"""Writes the .desktop file that KDE needs to deliver global shortcuts.
+
+Lives in ~/.local/share/applications, outside the repo. The file name
+must match global_shortcuts.COMPONENT_NAME.
+"""
+
+import os
+from pathlib import Path
+
+from global_shortcuts import COMPONENT_NAME
+
+
+DESKTOP_DIR = (
+    Path(os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share"))
+    / "applications"
+)
+
+DESKTOP_PATH = DESKTOP_DIR / COMPONENT_NAME
+
+
+def ensure(exec_path, icon_path):
+
+    content = (
+        "[Desktop Entry]\n"
+        "Type=Application\n"
+        "Name=HASS Companion\n"
+        "Comment=Home Assistant companion panel and shortcuts\n"
+        f"Exec={exec_path}\n"
+        f"Icon={icon_path}\n"
+        "Terminal=false\n"
+        "NoDisplay=true\n"
+        "Categories=Utility;\n"
+    )
+
+    if DESKTOP_PATH.exists() and DESKTOP_PATH.read_text() == content:
+        return
+
+    DESKTOP_DIR.mkdir(parents=True, exist_ok=True)
+
+    DESKTOP_PATH.write_text(content)

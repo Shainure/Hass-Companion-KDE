@@ -6,6 +6,7 @@ that setShortcut needs. Presses arrive as the component's
 globalShortcutPressed signal.
 """
 
+import re
 import subprocess
 
 from PySide6.QtCore import QObject, Slot
@@ -17,10 +18,15 @@ KGA_SERVICE = "org.kde.kglobalaccel"
 KGA_PATH = "/kglobalaccel"
 KGA_INTERFACE = "org.kde.KGlobalAccel"
 
-COMPONENT_NAME = "hass_companion"
+# KDE only treats a component as active when its name matches an
+# installed .desktop file (see desktop_entry.py). Other names register
+# and invoke fine, but their key presses are never delivered.
+COMPONENT_NAME = "hass_companion.desktop"
 COMPONENT_FRIENDLY = "HASS Companion"
 
-COMPONENT_PATH = f"/component/{COMPONENT_NAME}"
+COMPONENT_PATH = "/component/" + re.sub(
+    r"[^A-Za-z0-9_]", "_", COMPONENT_NAME
+)
 COMPONENT_INTERFACE = "org.kde.kglobalaccel.Component"
 
 
