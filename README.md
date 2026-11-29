@@ -60,7 +60,7 @@ This is a personal prototype. It is not packaged or tested beyond the author's o
 
 ## AI-generated code disclaimer
 
-This project was written with AI assistance (Claude Code). The author has not reviewed all of the code. Read it before relying on it, especially the D-Bus, ctypes and layer-shell parts, and the handling of the access token. Use at your own risk.
+This project was written with AI assistance (Claude Code). The author is lazy and has not reviewed all of the code. Read it before relying on it, especially the D-Bus, ctypes and layer-shell parts, and the handling of the access token. Use at your own risk.
 
 ## License
 
