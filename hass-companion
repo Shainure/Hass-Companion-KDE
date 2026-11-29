@@ -1,0 +1,2 @@
+#!/bin/sh
+exec "/path/to/hass-companion/.venv/bin/python" "/path/to/hass-companion/src/main.py" "$@"
