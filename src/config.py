@@ -44,6 +44,7 @@ def default_config():
             "taskbar_edge": "top",
             "taskbar_thickness": 56,
             "resize_enabled": True,
+            "start_with_system": False,
         },
     }
 

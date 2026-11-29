@@ -53,6 +53,7 @@ from constants import (
 )
 from constants import APP_NAME, ORG_NAME
 from kwin_hotkeys import KWinHotkeys
+import autostart
 import placement
 from layershell_bridge import configure_window
 from settings_dialog import SettingsDialog
@@ -721,6 +722,12 @@ def save_app_config(new_config):
     # The size is kept in QSettings, where the panel reads it.
     size = new_config.pop("window_size", None)
 
+    autostart.set_enabled(
+        new_config["behaviour"].get("start_with_system", False),
+        exec_path=str(Path(__file__).resolve().parent.parent / "hass-companion"),
+        icon_path=str(current_icon_path()),
+    )
+
     app_config = new_config
 
     if size is not None:
@@ -781,6 +788,12 @@ def open_settings():
 app.aboutToQuit.connect(panel.stop)
 
 desktop_entry.ensure(
+    exec_path=str(Path(__file__).resolve().parent.parent / "hass-companion"),
+    icon_path=str(current_icon_path()),
+)
+
+autostart.set_enabled(
+    app_config["behaviour"].get("start_with_system", False),
     exec_path=str(Path(__file__).resolve().parent.parent / "hass-companion"),
     icon_path=str(current_icon_path()),
 )

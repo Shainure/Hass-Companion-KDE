@@ -39,28 +39,17 @@ It is a cut-down, Linux-first take on [HASS.Agent](https://github.com/LAB02-Rese
 - A Home Assistant instance. For normal use, signing in to Home Assistant in the panel is enough.
 - A long-lived access token is **only needed for shortcuts**: the Settings window uses it to list your entities and to run actions. Create one in your Home Assistant profile under Security → Long-lived access tokens. The app does not need it to show the dashboard.
 
-## Build and run
+## Install and run
 
-Run these from the repository root.
+Run this from the repository folder. It checks the requirements, creates the Python environment, builds the layer-shell bridge and adds the application menu entry:
 
 ```sh
-# 1. Python environment that uses the system PySide6 (must match the system Qt)
-python3 -m venv --system-site-packages .venv
-
-# 2. Native bridge for layer-shell placement
-g++ -std=c++17 -shared -fPIC src/layershell_bridge.cpp \
-    $(pkg-config --cflags --libs Qt6Gui) -I/usr/include \
-    -lLayerShellQtInterface -o libhass_layershell.so
-
-# 3. Start the app
-./hass-companion
+./install.sh
 ```
 
-There is no test suite. To rebuild after changing `src/layershell_bridge.cpp`, repeat step 2.
+Then start **HASS Companion** from the application menu, or run `./hass-companion`.
 
-The app starts hidden. Click the tray icon to open the panel. The first click asks for your Home Assistant address.
-
-After the first run the app also appears in the application menu as **HASS Companion**, so you can start it again after quitting.
+To rebuild after changing `src/layershell_bridge.cpp`, run `./install.sh` again.
 
 ## Troubleshooting
 

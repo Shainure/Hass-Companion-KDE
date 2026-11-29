@@ -439,6 +439,13 @@ class SettingsDialog(QDialog):
         delay_row.addWidget(self.unload_delay)
         delay_row.addStretch(1)
 
+        self.autostart_check = QCheckBox(
+            "Start HASS Companion when I log in"
+        )
+        self.autostart_check.setChecked(
+            behaviour.get("start_with_system", False)
+        )
+
         self.resize_check = QCheckBox(
             "Allow resizing the panel with the mouse"
         )
@@ -477,18 +484,48 @@ class SettingsDialog(QDialog):
         size_row.addWidget(self.restore_size_button)
         size_row.addStretch(1)
 
-        layout = QVBoxLayout()
-        layout.addWidget(self.unload_check)
-        layout.addLayout(delay_row)
-        layout.addWidget(self.outside_tray)
-        layout.addWidget(self.outside_shortcut)
-        layout.addLayout(taskbar_row)
-        layout.addWidget(self.resize_check)
-        layout.addLayout(size_row)
+        def group(title, rows):
 
-        box = QGroupBox("Behaviour")
-        box.setLayout(layout)
-        return box
+            layout = QVBoxLayout()
+
+            for row in rows:
+
+                if isinstance(row, QHBoxLayout):
+                    layout.addLayout(row)
+                else:
+                    layout.addWidget(row)
+
+            box = QGroupBox(title)
+            box.setLayout(layout)
+            return box
+
+        startup = group("Start-up", [self.autostart_check])
+
+        taskbar = group("Taskbar", [taskbar_row])
+
+        panel_size = group(
+            "Panel size and resizing",
+            [size_row, self.resize_check],
+        )
+
+        panel_behaviour = group(
+            "Panel behaviour",
+            [
+                self.outside_tray,
+                self.outside_shortcut,
+                self.unload_check,
+                delay_row,
+            ],
+        )
+
+        container = QWidget()
+        container_layout = QVBoxLayout(container)
+        container_layout.setContentsMargins(0, 0, 0, 0)
+
+        for box in (startup, taskbar, panel_size, panel_behaviour):
+            container_layout.addWidget(box)
+
+        return container
 
     # --------------------------------------------------------
     # Signals
@@ -525,6 +562,7 @@ class SettingsDialog(QDialog):
         self.taskbar_edge.currentIndexChanged.connect(self._update_dirty)
         self.taskbar_thickness.valueChanged.connect(self._update_dirty)
         self.resize_check.toggled.connect(self._update_dirty)
+        self.autostart_check.toggled.connect(self._update_dirty)
         self.width_spin.valueChanged.connect(self._update_dirty)
         self.restore_size_button.clicked.connect(self._restore_default_size)
         self.height_spin.valueChanged.connect(self._update_dirty)
@@ -631,6 +669,7 @@ class SettingsDialog(QDialog):
                 "taskbar_edge": self.taskbar_edge.currentData(),
                 "taskbar_thickness": self.taskbar_thickness.value(),
                 "resize_enabled": self.resize_check.isChecked(),
+                "start_with_system": self.autostart_check.isChecked(),
             },
         }
 
