@@ -49,11 +49,11 @@ from constants import (
     DEFAULT_HEIGHT,
     DEFAULT_WIDTH,
     MENU_WIDTH,
-    PANEL_TOP_OFFSET,
     TARGET_SCREEN,
 )
 from constants import APP_NAME, ORG_NAME
 from kwin_hotkeys import KWinHotkeys
+import placement
 from layershell_bridge import configure_window
 from settings_dialog import SettingsDialog
 from tray_item import TrayItem
@@ -328,14 +328,25 @@ class PanelProcess(QObject):
 panel = PanelProcess(app)
 
 
+def taskbar_settings():
+    """(edge, thickness) of the taskbar, from config.json."""
+
+    behaviour = app_config["behaviour"]
+
+    return (
+        behaviour.get("taskbar_edge", "top"),
+        int(behaviour.get("taskbar_thickness", 56)),
+    )
+
+
 def default_click_point():
-    """Top-centre of the default screen, used without a tray click."""
+    """Where a click on the taskbar would be, if none was given."""
 
     geometry = default_screen.geometry()
 
-    return (
-        geometry.center().x(),
-        geometry.y(),
+    return placement.default_click_point(
+        (geometry.x(), geometry.y(), geometry.width(), geometry.height()),
+        taskbar_settings()[0],
     )
 
 
@@ -502,24 +513,25 @@ def show_tray_menu(x, y):
 
     geometry = screen.geometry()
 
-    left = (
-        x
-        - tray_menu.width() // 2
-    )
+    tray_menu.adjustSize()
 
-    left = max(
-        geometry.x(),
-        min(
-            left,
-            geometry.right() - tray_menu.width(),
-        ),
+    edge, thickness = taskbar_settings()
+
+    left, top = placement.tray_origin(
+        (geometry.x(), geometry.y(), geometry.width(), geometry.height()),
+        x,
+        y,
+        tray_menu.width(),
+        tray_menu.height(),
+        edge,
+        thickness,
     )
 
     configure_window(
         tray_menu.windowHandle(),
         screen,
         left_margin=left - geometry.x(),
-        top_margin=geometry.y() + PANEL_TOP_OFFSET - geometry.y(),
+        top_margin=top - geometry.y(),
         on_demand_keyboard=True,
     )
 

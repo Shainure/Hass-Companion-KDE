@@ -411,9 +411,21 @@ class SettingsDialog(QDialog):
             "Which screen edge the taskbar is on. The panel opened from the "
             "tray icon cannot be resized from that edge."
         )
+        self.taskbar_thickness = QSpinBox()
+        self.taskbar_thickness.setRange(0, 300)
+        self.taskbar_thickness.setSuffix(" px")
+        self.taskbar_thickness.setValue(behaviour.get("taskbar_thickness", 56))
+        self.taskbar_thickness.setToolTip(
+            "How thick the taskbar is. The panel and its positions keep this "
+            "much space clear of the taskbar's edge."
+        )
+
         taskbar_row = QHBoxLayout()
         taskbar_row.addWidget(QLabel("Taskbar edge"))
         taskbar_row.addWidget(self.taskbar_edge)
+        taskbar_row.addSpacing(16)
+        taskbar_row.addWidget(QLabel("Taskbar thickness"))
+        taskbar_row.addWidget(self.taskbar_thickness)
         taskbar_row.addStretch(1)
 
         delay_row = QHBoxLayout()
@@ -465,6 +477,7 @@ class SettingsDialog(QDialog):
         self.outside_tray.toggled.connect(self._update_dirty)
         self.outside_shortcut.toggled.connect(self._update_dirty)
         self.taskbar_edge.currentIndexChanged.connect(self._update_dirty)
+        self.taskbar_thickness.valueChanged.connect(self._update_dirty)
 
     # --------------------------------------------------------
     # Remembered size
@@ -519,6 +532,7 @@ class SettingsDialog(QDialog):
                     "shortcut": self.outside_shortcut.isChecked(),
                 },
                 "taskbar_edge": self.taskbar_edge.currentData(),
+                "taskbar_thickness": self.taskbar_thickness.value(),
             },
         }
 

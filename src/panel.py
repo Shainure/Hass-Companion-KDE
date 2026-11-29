@@ -59,6 +59,7 @@ from PySide6.QtWebEngineWidgets import (
 
 import config
 import ha_icon
+import placement
 from constants import (
     APP_NAME,
     DEFAULT_HEIGHT,
@@ -67,7 +68,6 @@ from constants import (
     MIN_HEIGHT,
     MIN_WIDTH,
     ORG_NAME,
-    PANEL_TOP_OFFSET,
     PROFILE_NAME,
     RESIZE_BORDER,
     TARGET_SCREEN,
@@ -285,70 +285,70 @@ def set_panel_origin(screen, global_x, global_y):
     )
 
 
+def taskbar_settings():
+    """(edge, thickness) of the taskbar, from the settings sent by the tray."""
+
+    behaviour = app_config["behaviour"]
+
+    return (
+        behaviour.get("taskbar_edge", "top"),
+        int(behaviour.get("taskbar_thickness", 56)),
+    )
+
+
+def screen_tuple(screen):
+
+    geometry = screen.geometry()
+
+    return (geometry.x(), geometry.y(), geometry.width(), geometry.height())
+
+
 def place_window(x, y):
-    """Anchor the panel under the tray click at global (x, y)."""
+    """Put the panel next to the taskbar icon clicked at global (x, y)."""
 
     screen = QGuiApplication.screenAt(
         QPoint(x, y)
     ) or default_screen
 
-    geometry = screen.geometry()
+    edge, thickness = taskbar_settings()
 
-    left = (
-        x
-        - window.width() // 2
+    left, top = placement.tray_origin(
+        screen_tuple(screen),
+        x,
+        y,
+        window.width(),
+        window.height(),
+        edge,
+        thickness,
     )
 
-    left = max(
-        geometry.x(),
-        min(
-            left,
-            geometry.right() - window.width(),
-        ),
-    )
-
-    set_panel_origin(
-        screen,
-        left,
-        geometry.y() + PANEL_TOP_OFFSET,
-    )
+    set_panel_origin(screen, left, top)
 
 
 def default_click_point():
-    """Top-centre of the default screen, used without a tray click."""
+    """Where a click on the taskbar would be, if none was given."""
 
-    geometry = default_screen.geometry()
-
-    return (
-        geometry.center().x(),
-        geometry.y(),
+    return placement.default_click_point(
+        screen_tuple(default_screen),
+        taskbar_settings()[0],
     )
 
 
 def place_at_position(name):
     """Place the panel at one of the nine screen positions."""
 
-    vertical, horizontal = ha_client.POSITION_CODES[name]
+    edge, thickness = taskbar_settings()
 
-    geometry = default_screen.geometry()
+    left, top = placement.position_origin(
+        screen_tuple(default_screen),
+        name,
+        window.width(),
+        window.height(),
+        edge,
+        thickness,
+    )
 
-    width = window.width()
-    height = window.height()
-
-    x = {
-        "left": geometry.x() + EDGE_MARGIN,
-        "center": geometry.x() + (geometry.width() - width) // 2,
-        "right": geometry.x() + geometry.width() - width - EDGE_MARGIN,
-    }[horizontal]
-
-    y = {
-        # Top row sits below the floating top bar.
-        "top": geometry.y() + PANEL_TOP_OFFSET,
-        "middle": geometry.y() + (geometry.height() - height) // 2,
-        "bottom": geometry.y() + geometry.height() - height - EDGE_MARGIN,
-    }[vertical]
-
-    set_panel_origin(default_screen, x, y)
+    set_panel_origin(default_screen, left, top)
 
 
 place_window(*default_click_point())

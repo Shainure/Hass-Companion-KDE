@@ -42,6 +42,7 @@ def default_config():
             "unload_delay": 5,
             "close_on_outside": {"tray": False, "shortcut": False},
             "taskbar_edge": "top",
+            "taskbar_thickness": 56,
         },
     }
 
