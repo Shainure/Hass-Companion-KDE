@@ -15,7 +15,7 @@ It is a cut-down, Linux-first take on [HASS.Agent](https://github.com/LAB02-Rese
 - **Tray menu.** Right-click for: Open Home Assistant, Restore Default Size, Shortcuts and settings, and Quit.
 - **Resizable panel.** Drag the left, right or bottom edge. The size is remembered.
 - **Persistent login.** The web session is kept between restarts.
-- **Global shortcuts.** Bind a key combination to an action on an entity. Shortcuts are registered with KDE's global shortcut service, so they work while any other application has focus.
+- **Global shortcuts.** Bind a key combination to an action on an entity. Shortcuts are registered by a small KWin script, so they work while any other application has focus. `Ctrl+Alt+F1`–`F12` and `Ctrl+Alt+Backspace` are reserved by Linux and cannot be used.
 - **Shortcut settings.** Choose a category, entity, and action, then press the key combination. The list of entities loads automatically when Settings opens.
 - **Supported categories and actions:**
 

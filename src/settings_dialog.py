@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
 )
 
 import ha_client
+import kwin_hotkeys
 
 
 def _icon(theme_name, fallback):
@@ -65,6 +66,8 @@ class SettingsDialog(QDialog):
 
         # Row of the binding being edited, or None when adding.
         self._editing_row = None
+
+        self._clearing = False
 
         self._executor = ThreadPoolExecutor(max_workers=2)
         self._signals = _Signals(self)
@@ -136,7 +139,6 @@ class SettingsDialog(QDialog):
         )
 
         self.add_button = QPushButton("Add shortcut")
-        self.clear_button = QPushButton("Clear")
 
         add_grid = QGridLayout()
         add_grid.addWidget(QLabel("Category"), 0, 0)
@@ -152,7 +154,6 @@ class SettingsDialog(QDialog):
 
         add_buttons = QHBoxLayout()
         add_buttons.addStretch(1)
-        add_buttons.addWidget(self.clear_button)
         add_buttons.addWidget(self.add_button)
 
         add_box = QGroupBox("New shortcut")
@@ -227,7 +228,6 @@ class SettingsDialog(QDialog):
             self._refresh_entities
         )
         self.add_button.clicked.connect(self._add_or_update)
-        self.clear_button.clicked.connect(self._clear_form)
         self.table.itemSelectionChanged.connect(self._on_selection_changed)
         self.remove_button.clicked.connect(self._remove_selected)
         self.save_button.clicked.connect(self._save)
@@ -244,7 +244,12 @@ class SettingsDialog(QDialog):
         if self.url_edit.text().strip() and self.token_edit.text().strip():
             self._load_entities()
 
-        self.resize(980, 760)
+        available = QApplication.primaryScreen().availableGeometry()
+
+        self.resize(
+            784,
+            min(760, int(available.height() * 0.9)),
+        )
 
     # --------------------------------------------------------
     # Dirty tracking: Save is enabled only when something changed
@@ -444,6 +449,13 @@ class SettingsDialog(QDialog):
             self.status.setText("Press a key combination first.")
             return
 
+        reason = kwin_hotkeys.reserved_reason(keys)
+
+        if reason:
+
+            self.status.setText(reason)
+            return
+
         for row, existing in enumerate(self._bindings):
 
             if row == self._editing_row:
@@ -494,7 +506,16 @@ class SettingsDialog(QDialog):
 
         self._editing_row = None
 
+        # Guard: clearing the selection fires the selection signal again.
+        self._clearing = True
         self.table.clearSelection()
+        self._clearing = False
+
+        self.entity_combo.setCurrentIndex(-1)
+        self.entity_combo.setEditText("")
+
+        if self.action_combo.count():
+            self.action_combo.setCurrentIndex(0)
 
         self.key_edit.clear()
 
@@ -504,9 +525,20 @@ class SettingsDialog(QDialog):
 
     def _on_selection_changed(self):
 
+        if self._clearing:
+            return
+
         rows = sorted(
             {index.row() for index in self.table.selectedIndexes()}
         )
+
+        if not rows:
+
+            # Deselecting the edited row returns the form to "add" mode.
+            if self._editing_row is not None:
+                self._clear_form()
+
+            return
 
         if len(rows) != 1:
 

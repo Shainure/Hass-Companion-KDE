@@ -1,13 +1,13 @@
 """Writes the .desktop file that KDE needs to deliver global shortcuts.
 
 Lives in ~/.local/share/applications, outside the repo. The file name
-must match global_shortcuts.COMPONENT_NAME.
+is the application's menu entry (the app ID).
 """
 
 import os
 from pathlib import Path
 
-from global_shortcuts import COMPONENT_NAME
+COMPONENT_NAME = "hass_companion.desktop"
 
 
 DESKTOP_DIR = (

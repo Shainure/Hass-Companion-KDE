@@ -45,7 +45,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import config
 import ha_client
-from global_shortcuts import GlobalShortcuts
+from kwin_hotkeys import KWinHotkeys
 import app_log
 import desktop_entry
 import ha_icon
@@ -1013,12 +1013,9 @@ tray.context_requested.connect(
 
 script_executor = ThreadPoolExecutor(max_workers=2)
 
-hotkeys = GlobalShortcuts(
+hotkeys = KWinHotkeys(
     lambda action_id: run_binding(action_id)
 )
-
-bound_shortcuts = set()
-
 
 def action_id_for(binding):
     """Stable KDE action name for one entity + action pair."""
@@ -1069,49 +1066,36 @@ def run_binding(action_id):
 
 
 def apply_shortcuts():
-    """Bind every saved binding and clear the ones that were removed."""
+    """Send every saved binding to the KWin script (replaces all)."""
 
-    global bound_shortcuts
+    entries = []
 
-    wanted = {
-        action_id_for(binding): binding
-        for binding in app_config["bindings"]
-        if binding.get("keys")
-    }
+    for binding in app_config["bindings"]:
 
-    for action_id in bound_shortcuts - wanted.keys():
-
-        try:
-            hotkeys.bind(action_id, action_id, "")
-        except RuntimeError as exc:
-            print(
-                f"Could not clear {action_id}: {exc}",
-                file=sys.stderr,
-                flush=True,
-            )
-
-    for action_id, binding in wanted.items():
+        if not binding.get("keys"):
+            continue
 
         domain = binding["entity"].split(".", 1)[0]
 
         try:
-            friendly = (
-                f"{binding.get('name', binding['entity'])}: "
-                f"{ha_client.action_label(domain, binding['action'])}"
-            )
-            hotkeys.bind(
-                action_id,
-                friendly,
-                binding["keys"],
-            )
-        except (RuntimeError, KeyError) as exc:
-            print(
-                f"Could not bind {binding['keys']} to {action_id}: {exc}",
-                file=sys.stderr,
-                flush=True,
-            )
+            label = ha_client.action_label(domain, binding["action"])
+        except KeyError:
+            label = binding["action"]
 
-    bound_shortcuts = set(wanted)
+        entries.append((
+            action_id_for(binding),
+            f"{binding.get('name', binding['entity'])}: {label}",
+            binding["keys"],
+        ))
+
+    try:
+        hotkeys.apply(entries)
+    except RuntimeError as exc:
+        print(
+            f"Could not apply shortcuts: {exc}",
+            file=sys.stderr,
+            flush=True,
+        )
 
 
 def save_app_config(new_config):
