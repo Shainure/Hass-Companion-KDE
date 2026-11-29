@@ -1,6 +1,10 @@
 import sys
 from pathlib import Path
 
+import app_log
+
+app_log.install()
+
 from PySide6.QtCore import (
     QEvent,
     QObject,
@@ -42,6 +46,7 @@ from concurrent.futures import ThreadPoolExecutor
 import config
 import ha_client
 from global_shortcuts import GlobalShortcuts
+import app_log
 import desktop_entry
 import ha_icon
 from layershell_bridge import configure_window
@@ -100,7 +105,7 @@ app = QApplication(sys.argv)
 app.setApplicationName(APP_NAME)
 app.setApplicationDisplayName(APP_NAME)
 app.setOrganizationName(ORG_NAME)
-app.setDesktopFileName("hass-companion")
+app.setDesktopFileName("hass_companion.desktop")
 app.setQuitOnLastWindowClosed(False)
 app.setWindowIcon(QIcon(str(current_icon_path())))
 

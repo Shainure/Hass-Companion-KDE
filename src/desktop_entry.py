@@ -28,8 +28,8 @@ def ensure(exec_path, icon_path):
         f"Exec={exec_path}\n"
         f"Icon={icon_path}\n"
         "Terminal=false\n"
-        "NoDisplay=true\n"
-        "Categories=Utility;\n"
+        "StartupNotify=false\n"
+        "Categories=Network;Utility;\n"
     )
 
     if DESKTOP_PATH.exists() and DESKTOP_PATH.read_text() == content:

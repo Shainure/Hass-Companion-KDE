@@ -48,6 +48,12 @@ g++ -std=c++17 -shared -fPIC src/layershell_bridge.cpp \
 
 The app starts hidden. Click the tray icon to open the panel. The first click asks for your Home Assistant address.
 
+After the first run the app also appears in the application menu as **HASS Companion**, so you can start it again after quitting.
+
+## Troubleshooting
+
+The app writes its output to `~/.cache/hass-companion/app.log`, including every shortcut press it receives. Check it first when a shortcut does nothing.
+
 ## Configuration and security
 
 Settings, the access token and the shortcut bindings are stored in `~/.config/hass-companion/config.json`, with permissions `600`. The file is outside the repository and is never committed.
@@ -64,4 +70,8 @@ This project was written with AI assistance (Claude Code). The author is lazy an
 
 ## License
 
-Not chosen yet.
+Copyright (C) 2026 Shainure.
+
+HASS Companion is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version. See [LICENSE](LICENSE).
+
+It is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details.

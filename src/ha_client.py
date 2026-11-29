@@ -168,3 +168,69 @@ def call_action(base_url, token, entity_id, action):
         f"/api/services/{service_domain}/{service}",
         {"entity_id": entity_id},
     )
+
+
+def check_connection(base_url, token):
+    """Check the URL, then the token. Returns (ok, message).
+
+    Step 1 sends no token: any HTTP answer means the server is reachable.
+    Step 2 sends the token to /api/, which answers 200 when it is valid.
+    """
+
+    from urllib.parse import urlparse
+
+    parsed = urlparse(base_url)
+
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+
+        return False, "The URL must start with http:// or https://"
+
+    url = base_url.rstrip("/") + "/api/"
+
+    try:
+
+        urllib.request.urlopen(
+            urllib.request.Request(url),
+            timeout=TIMEOUT_SECONDS,
+        ).close()
+
+    except urllib.error.HTTPError:
+
+        # Any HTTP status (401 included) means the server answered.
+        pass
+
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+
+        reason = getattr(exc, "reason", exc)
+
+        return False, f"Cannot reach the URL: {reason}"
+
+    request = urllib.request.Request(
+        url,
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    try:
+
+        with urllib.request.urlopen(
+            request,
+            timeout=TIMEOUT_SECONDS,
+        ) as response:
+
+            body = json.loads(response.read() or b"{}")
+
+    except urllib.error.HTTPError as exc:
+
+        if exc.code in (401, 403):
+
+            return False, "The server is reachable, but the token was rejected."
+
+        return False, f"Unexpected answer from the server: HTTP {exc.code}"
+
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+
+        return False, f"Token check failed: {exc}"
+
+    message = body.get("message", "API running.")
+
+    return True, f"Connected: {message}"

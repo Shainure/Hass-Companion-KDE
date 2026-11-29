@@ -41,6 +41,11 @@ class _PressReceiver(QObject):
     @Slot(str, str, "qlonglong")
     def onPressed(self, component, action, timestamp):
 
+        print(
+            f"Shortcut pressed: component={component} action={action}",
+            flush=True,
+        )
+
         if component == COMPONENT_NAME:
             self._on_pressed(action)
 
