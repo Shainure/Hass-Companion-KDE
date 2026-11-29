@@ -84,11 +84,21 @@ class SettingsDialog(QDialog):
         # entity_id -> {"entity_id", "name", "domain"}
         self._entities = {}
 
-        self._bindings = [dict(item) for item in config["bindings"]]
+        # Entity shortcuts only; the single panel shortcut is kept apart.
+        self._bindings = [
+            dict(item) for item in config["bindings"]
+            if item["entity"] != ha_client.PANEL_DOMAIN
+        ]
+        self._panel = next(
+            (
+                dict(item) for item in config["bindings"]
+                if item["entity"] == ha_client.PANEL_DOMAIN
+            ),
+            None,
+        )
 
         # Binding index of each table row / panel list row.
         self._entity_index = []
-        self._panel_index = []
 
         # Binding index being edited, or None when adding.
         self._editing_row = None
@@ -107,8 +117,8 @@ class SettingsDialog(QDialog):
 
         content_layout.addWidget(self._build_connection())
         content_layout.addWidget(self._build_new_shortcut())
-        content_layout.addWidget(self._build_panel())
         content_layout.addWidget(self._build_table())
+        content_layout.addWidget(self._build_panel())
         content_layout.addWidget(self._build_behaviour(config))
         content_layout.addStretch(1)
 
@@ -139,7 +149,7 @@ class SettingsDialog(QDialog):
         self._saved_state = self._state_json()
 
         self._render_table()
-        self._render_panel_list()
+        self._load_panel_controls()
         self._update_dirty()
 
         self._restore_size()
@@ -294,36 +304,32 @@ class SettingsDialog(QDialog):
         self.position_buttons["top-center"].setChecked(True)
 
         self.panel_keys = QKeySequenceEdit()
-        self.panel_add_button = QPushButton("Add panel shortcut")
+        self.panel_keys.setMinimumWidth(200)
 
-        self.panel_list = QListWidget()
-        self.panel_list.setMaximumHeight(96)
-        self.panel_list.setSelectionMode(
-            QAbstractItemView.SelectionMode.ExtendedSelection
+        self.panel_enabled = QCheckBox("Enabled")
+
+        hint = QLabel(
+            "Shows or hides the panel at the chosen position. "
+            "Press Save to apply; Backspace in the key field clears it."
         )
-        self.panel_remove_button = QPushButton("Remove selected")
+        hint.setWordWrap(True)
 
-        side = QVBoxLayout()
-        side.addWidget(QLabel("Shortcut"))
-        side.addWidget(self.panel_keys)
-        side.addWidget(self.panel_add_button)
-        side.addStretch(1)
+        side = QGridLayout()
+        side.addWidget(QLabel("Shortcut"), 0, 0)
+        side.addWidget(self.panel_keys, 0, 1)
+        side.addWidget(self.panel_enabled, 1, 1)
+        side.addWidget(hint, 2, 0, 1, 2)
+        side.setRowStretch(3, 1)
 
         top = QHBoxLayout()
         top.addLayout(picker)
         top.addSpacing(12)
         top.addLayout(side, 1)
 
-        list_buttons = QHBoxLayout()
-        list_buttons.addStretch(1)
-        list_buttons.addWidget(self.panel_remove_button)
-
         layout = QVBoxLayout()
         layout.addLayout(top)
-        layout.addWidget(self.panel_list)
-        layout.addLayout(list_buttons)
 
-        box = QGroupBox("Panel shortcuts (show or hide at a position)")
+        box = QGroupBox("Panel shortcut (show or hide at a position)")
         box.setLayout(layout)
         return box
 
@@ -425,9 +431,10 @@ class SettingsDialog(QDialog):
         self.cancel_edit_button.clicked.connect(self._clear_form)
         self.table.itemSelectionChanged.connect(self._on_selection_changed)
         self.remove_button.clicked.connect(self._remove_selected)
-        self.panel_add_button.clicked.connect(self._add_panel_binding)
-        self.panel_remove_button.clicked.connect(self._remove_panel_selected)
-        self.panel_list.itemChanged.connect(self._on_panel_item_changed)
+        self.panel_keys.keySequenceChanged.connect(self._update_dirty)
+        self.panel_enabled.toggled.connect(self._update_dirty)
+        for button in self.position_buttons.values():
+            button.toggled.connect(self._update_dirty)
         self.save_button.clicked.connect(self._save)
         self.cancel_button.clicked.connect(self.reject)
         self.url_edit.textChanged.connect(self._update_dirty)
@@ -484,7 +491,9 @@ class SettingsDialog(QDialog):
             "ha_url": self.url_edit.text().strip(),
             "token": self.token_edit.text().strip(),
             "token_storage": self.storage_combo.currentData(),
-            "bindings": self._bindings,
+            "bindings": self._bindings + (
+                [self._panel_state()] if self._panel_state() else []
+            ),
             "behaviour": {
                 "unload_when_hidden": self.unload_check.isChecked(),
                 "unload_delay": self.unload_delay.value(),
@@ -675,6 +684,10 @@ class SettingsDialog(QDialog):
 
                 return existing
 
+        if self._panel and self._panel["keys"] == keys:
+
+            return {"name": "Panel"}
+
         return None
 
     def _add_or_update(self):
@@ -852,17 +865,13 @@ class SettingsDialog(QDialog):
         self._clear_form()
 
         self._render_table()
-        self._render_panel_list()
         self._update_dirty()
 
     def _render_table(self):
 
         self.table.blockSignals(True)
 
-        self._entity_index = [
-            index for index, binding in enumerate(self._bindings)
-            if binding["entity"] != ha_client.PANEL_DOMAIN
-        ]
+        self._entity_index = list(range(len(self._bindings)))
 
         self.table.setRowCount(len(self._entity_index))
 
@@ -918,108 +927,73 @@ class SettingsDialog(QDialog):
     # Panel shortcuts (own section, with enable toggles)
     # --------------------------------------------------------
 
-    def _add_panel_binding(self):
+    def _current_position(self):
+
+        return next(
+            name for name, button in self.position_buttons.items()
+            if button.isChecked()
+        )
+
+    def _panel_state(self):
+        """The panel binding as it should be saved, or None when unset."""
 
         keys = self.panel_keys.keySequence().toString(
             QKeySequence.SequenceFormat.PortableText
         )
 
         if not keys:
+            return None
 
-            self.status.setText("Press a key combination first.")
-            return
-
-        reason = kwin_hotkeys.reserved_reason(keys)
-
-        if reason:
-
-            self.status.setText(reason)
-            return
-
-        clash = self._keys_in_use(keys)
-
-        if clash:
-
-            self.status.setText(
-                f"{keys} is already used by {clash['name']}."
-            )
-            return
-
-        position = next(
-            name for name, button in self.position_buttons.items()
-            if button.isChecked()
-        )
-
-        self._bindings.append({
+        return {
             "entity": ha_client.PANEL_DOMAIN,
-            "action": f"toggle:{position}",
+            "action": f"toggle:{self._current_position()}",
             "keys": keys,
             "name": "Panel",
-            "enabled": True,
-        })
-
-        self.panel_keys.clear()
-
-        self._render_panel_list()
-        self._update_dirty()
-
-        self.status.setText("Added. Press Save to apply.")
-
-    def _render_panel_list(self):
-
-        self.panel_list.blockSignals(True)
-        self.panel_list.clear()
-
-        self._panel_index = [
-            index for index, binding in enumerate(self._bindings)
-            if binding["entity"] == ha_client.PANEL_DOMAIN
-        ]
-
-        for binding_index in self._panel_index:
-
-            binding = self._bindings[binding_index]
-
-            item = QListWidgetItem(
-                f"{ha_client.action_label(ha_client.PANEL_DOMAIN, binding['action'])}"
-                f"   —   {binding['keys']}"
-            )
-            item.setFlags(
-                item.flags() | Qt.ItemFlag.ItemIsUserCheckable
-            )
-            item.setCheckState(
-                Qt.CheckState.Checked
-                if binding.get("enabled", True)
-                else Qt.CheckState.Unchecked
-            )
-            item.setData(Qt.ItemDataRole.UserRole, binding_index)
-
-            self.panel_list.addItem(item)
-
-        self.panel_list.blockSignals(False)
-
-    def _on_panel_item_changed(self, item):
-
-        binding_index = item.data(Qt.ItemDataRole.UserRole)
-
-        self._set_enabled(
-            binding_index,
-            item.checkState() == Qt.CheckState.Checked,
-        )
-
-    def _remove_panel_selected(self):
-
-        indices = {
-            item.data(Qt.ItemDataRole.UserRole)
-            for item in self.panel_list.selectedItems()
+            "enabled": self.panel_enabled.isChecked(),
         }
 
-        self._remove_bindings(indices)
+    def _load_panel_controls(self):
+
+        panel = self._panel
+
+        self.panel_keys.setKeySequence(
+            QKeySequence(panel["keys"]) if panel else QKeySequence()
+        )
+
+        position = "top-center"
+
+        if panel:
+            position = panel["action"].split(":", 1)[-1]
+
+        self.position_buttons[position].setChecked(True)
+
+        self.panel_enabled.setChecked(
+            panel.get("enabled", True) if panel else True
+        )
 
     # --------------------------------------------------------
     # Save keeps the dialog open; Cancel closes it
     # --------------------------------------------------------
 
     def _save(self):
+
+        panel = self._panel_state()
+
+        if panel:
+
+            reason = kwin_hotkeys.reserved_reason(panel["keys"])
+
+            clash = self._keys_in_use(panel["keys"])
+
+            if reason:
+                self.status.setText(reason)
+                return
+
+            if clash and clash.get("name") != "Panel":
+                self.status.setText(
+                    f"{panel['keys']} is already used by {clash['name']}."
+                )
+                return
 
         state = self._state()
 
