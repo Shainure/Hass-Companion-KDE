@@ -577,14 +577,6 @@ class ResizeOverlay(QWidget):
 
         width = right - left
 
-        print(
-            f"RESIZE edges={sorted(self.edges)} local=({pos.x()},{pos.y()}) "
-            f"origin=({panel_origin.x()},{panel_origin.y()}) "
-            f"pointer=({pointer_x},{pointer_y}) grab_left={self.grab_left} "
-            f"-> left={left} width={width}",
-            file=sys.stderr,
-            flush=True,
-        )
 
         if left != panel_origin.x():
 
