@@ -1222,7 +1222,7 @@ def apply_shortcuts():
 
     for binding in app_config["bindings"]:
 
-        if not binding.get("keys"):
+        if not binding.get("keys") or not binding.get("enabled", True):
             continue
 
         domain = binding["entity"].split(".", 1)[0]

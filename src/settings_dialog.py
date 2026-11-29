@@ -1,9 +1,9 @@
-"""Settings window: Home Assistant connection and entity shortcuts."""
+"""Settings window: Home Assistant connection, shortcuts and behaviour."""
 
 import json
 from concurrent.futures import ThreadPoolExecutor
 
-from PySide6.QtCore import QObject, Qt, Signal
+from PySide6.QtCore import QObject, QSettings, Qt, Signal
 from PySide6.QtGui import QIcon, QKeySequence
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QCompleter,
     QDialog,
+    QFrame,
     QGridLayout,
     QGroupBox,
     QHBoxLayout,
@@ -20,18 +21,29 @@ from PySide6.QtWidgets import (
     QKeySequenceEdit,
     QLabel,
     QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QMessageBox,
     QPushButton,
+    QScrollArea,
     QSizePolicy,
     QSpinBox,
     QStyle,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
+    QWidget,
 )
 
 import ha_client
 import kwin_hotkeys
+
+
+ORG_NAME = "HASS Companion"
+APP_NAME = "HASS Companion"
+
+DEFAULT_SIZE = (784, 720)
+MIN_SIZE = (560, 420)
 
 
 def _icon(theme_name, fallback):
@@ -60,15 +72,23 @@ class SettingsDialog(QDialog):
 
         self.setWindowTitle("HASS Companion Settings")
         self.setWindowIcon(QApplication.windowIcon())
+        self.setMinimumSize(*MIN_SIZE)
 
         self._on_save = on_save
+
+        self._config_url = config["ha_url"]
+        self._config_token = config["token"]
 
         # entity_id -> {"entity_id", "name", "domain"}
         self._entities = {}
 
         self._bindings = [dict(item) for item in config["bindings"]]
 
-        # Row of the binding being edited, or None when adding.
+        # Binding index of each table row / panel list row.
+        self._entity_index = []
+        self._panel_index = []
+
+        # Binding index being edited, or None when adding.
         self._editing_row = None
 
         self._clearing = False
@@ -79,14 +99,64 @@ class SettingsDialog(QDialog):
         self._signals.failed.connect(self._on_failed)
         self._signals.tested.connect(self._on_tested)
 
-        # --- Home Assistant connection ---------------------------
+        content = QWidget()
+        content_layout = QVBoxLayout(content)
+        content_layout.setSpacing(8)
 
-        self.url_edit = QLineEdit(config["ha_url"])
+        content_layout.addWidget(self._build_connection())
+        content_layout.addWidget(self._build_new_shortcut())
+        content_layout.addWidget(self._build_panel())
+        content_layout.addWidget(self._build_table())
+        content_layout.addWidget(self._build_behaviour(config))
+        content_layout.addStretch(1)
+
+        # The content scrolls, so the window can be made smaller than it.
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setWidget(content)
+
+        self.status = QLabel("")
+        self.status.setWordWrap(True)
+
+        self.save_button = QPushButton("Save")
+        self.cancel_button = QPushButton("Cancel")
+
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        buttons.addWidget(self.cancel_button)
+        buttons.addWidget(self.save_button)
+
+        layout = QVBoxLayout(self)
+        layout.addWidget(scroll, 1)
+        layout.addWidget(self.status)
+        layout.addLayout(buttons)
+
+        self._wire()
+
+        self._saved_state = self._state_json()
+
+        self._render_table()
+        self._render_panel_list()
+        self._update_dirty()
+
+        self._restore_size()
+
+        if self.url_edit.text().strip() and self.token_edit.text().strip():
+            self._load_entities()
+
+    # --------------------------------------------------------
+    # Layout pieces
+    # --------------------------------------------------------
+
+    def _build_connection(self):
+
+        self.url_edit = QLineEdit(self._config_url)
         self.url_edit.setPlaceholderText(
             "https://your-home-assistant.example:8123"
         )
 
-        self.token_edit = QLineEdit(config["token"])
+        self.token_edit = QLineEdit(self._config_token)
         self.token_edit.setEchoMode(QLineEdit.EchoMode.Password)
 
         self.test_button = QPushButton()
@@ -103,17 +173,20 @@ class SettingsDialog(QDialog):
         )
         self.reload_button.setToolTip("Reload entities")
 
-        connection_box = QGroupBox("Home Assistant")
-        connection_grid = QGridLayout(connection_box)
-        connection_grid.addWidget(QLabel("URL"), 0, 0)
-        connection_grid.addWidget(self.url_edit, 0, 1)
-        connection_grid.addWidget(self.test_button, 0, 2)
-        connection_grid.addWidget(QLabel("Access token"), 1, 0)
-        connection_grid.addWidget(self.token_edit, 1, 1)
-        connection_grid.addWidget(self.reload_button, 1, 2)
-        connection_grid.setColumnStretch(1, 1)
+        grid = QGridLayout()
+        grid.addWidget(QLabel("URL"), 0, 0)
+        grid.addWidget(self.url_edit, 0, 1)
+        grid.addWidget(self.test_button, 0, 2)
+        grid.addWidget(QLabel("Access token"), 1, 0)
+        grid.addWidget(self.token_edit, 1, 1)
+        grid.addWidget(self.reload_button, 1, 2)
+        grid.setColumnStretch(1, 1)
 
-        # --- New shortcut: 2 x 2 grid of controls ---------------
+        box = QGroupBox("Home Assistant")
+        box.setLayout(grid)
+        return box
+
+    def _build_new_shortcut(self):
 
         self.category_combo = QComboBox()
         self.entity_combo = QComboBox()
@@ -121,13 +194,13 @@ class SettingsDialog(QDialog):
         self.key_edit = QKeySequenceEdit()
 
         for combo in (self.category_combo, self.entity_combo, self.action_combo):
-            combo.setMinimumWidth(280)
+            combo.setMinimumWidth(200)
             combo.setSizePolicy(
                 QSizePolicy.Policy.Expanding,
                 QSizePolicy.Policy.Fixed,
             )
 
-        self.key_edit.setMinimumWidth(280)
+        self.key_edit.setMinimumWidth(200)
 
         # Typing filters the entity list (matches name or entity id).
         self.entity_combo.setEditable(True)
@@ -146,29 +219,32 @@ class SettingsDialog(QDialog):
         self.cancel_edit_button = QPushButton("Cancel edit")
         self.cancel_edit_button.setVisible(False)
 
-        add_grid = QGridLayout()
-        add_grid.addWidget(QLabel("Category"), 0, 0)
-        add_grid.addWidget(self.category_combo, 0, 1)
-        add_grid.addWidget(QLabel("Entity"), 0, 2)
-        add_grid.addWidget(self.entity_combo, 0, 3)
-        add_grid.addWidget(QLabel("Action"), 1, 0)
-        add_grid.addWidget(self.action_combo, 1, 1)
-        add_grid.addWidget(QLabel("Shortcut"), 1, 2)
-        add_grid.addWidget(self.key_edit, 1, 3)
-        add_grid.setColumnStretch(1, 1)
-        add_grid.setColumnStretch(3, 1)
+        grid = QGridLayout()
+        grid.addWidget(QLabel("Category"), 0, 0)
+        grid.addWidget(self.category_combo, 0, 1)
+        grid.addWidget(QLabel("Entity"), 0, 2)
+        grid.addWidget(self.entity_combo, 0, 3)
+        grid.addWidget(QLabel("Action"), 1, 0)
+        grid.addWidget(self.action_combo, 1, 1)
+        grid.addWidget(QLabel("Shortcut"), 1, 2)
+        grid.addWidget(self.key_edit, 1, 3)
+        grid.setColumnStretch(1, 1)
+        grid.setColumnStretch(3, 1)
 
-        add_buttons = QHBoxLayout()
-        add_buttons.addStretch(1)
-        add_buttons.addWidget(self.cancel_edit_button)
-        add_buttons.addWidget(self.add_button)
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        buttons.addWidget(self.cancel_edit_button)
+        buttons.addWidget(self.add_button)
 
-        add_box = QGroupBox("New shortcut")
-        add_layout = QVBoxLayout(add_box)
-        add_layout.addLayout(add_grid)
-        add_layout.addLayout(add_buttons)
+        layout = QVBoxLayout()
+        layout.addLayout(grid)
+        layout.addLayout(buttons)
 
-        # --- Panel shortcut: show or hide at one of nine positions ---
+        box = QGroupBox("New shortcut")
+        box.setLayout(layout)
+        return box
+
+    def _build_panel(self):
 
         self.position_buttons = {}
         self._position_group = QButtonGroup(self)
@@ -189,7 +265,7 @@ class SettingsDialog(QDialog):
 
             button = QPushButton(arrow)
             button.setCheckable(True)
-            button.setFixedSize(44, 36)
+            button.setFixedSize(40, 32)
             button.setToolTip(ha_client.POSITION_LABELS[position])
 
             picker.addWidget(
@@ -204,31 +280,86 @@ class SettingsDialog(QDialog):
         self.position_buttons["top-center"].setChecked(True)
 
         self.panel_keys = QKeySequenceEdit()
-        self.panel_keys.setMinimumWidth(200)
-
         self.panel_add_button = QPushButton("Add panel shortcut")
 
-        panel_side = QVBoxLayout()
-        panel_side.addWidget(QLabel("Shortcut"))
-        panel_side.addWidget(self.panel_keys)
-        panel_side.addStretch(1)
-        panel_side.addWidget(self.panel_add_button)
+        self.panel_list = QListWidget()
+        self.panel_list.setMaximumHeight(96)
+        self.panel_list.setSelectionMode(
+            QAbstractItemView.SelectionMode.ExtendedSelection
+        )
+        self.panel_remove_button = QPushButton("Remove selected")
 
-        panel_row = QHBoxLayout()
-        panel_row.addLayout(picker)
-        panel_row.addSpacing(16)
-        panel_row.addLayout(panel_side, 1)
+        side = QVBoxLayout()
+        side.addWidget(QLabel("Shortcut"))
+        side.addWidget(self.panel_keys)
+        side.addWidget(self.panel_add_button)
+        side.addStretch(1)
 
-        panel_box = QGroupBox("Panel shortcut (show or hide at a position)")
-        panel_box.setLayout(panel_row)
+        top = QHBoxLayout()
+        top.addLayout(picker)
+        top.addSpacing(12)
+        top.addLayout(side, 1)
 
-        # --- Behaviour ------------------------------------------
+        list_buttons = QHBoxLayout()
+        list_buttons.addStretch(1)
+        list_buttons.addWidget(self.panel_remove_button)
+
+        layout = QVBoxLayout()
+        layout.addLayout(top)
+        layout.addWidget(self.panel_list)
+        layout.addLayout(list_buttons)
+
+        box = QGroupBox("Panel shortcuts (show or hide at a position)")
+        box.setLayout(layout)
+        return box
+
+    def _build_table(self):
+
+        self.table = QTableWidget(0, 4)
+        self.table.setHorizontalHeaderLabels(
+            ["Entity", "Action", "Shortcut", "On"]
+        )
+        self.table.verticalHeader().setVisible(False)
+
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
+
+        self.table.setEditTriggers(
+            QTableWidget.EditTrigger.NoEditTriggers
+        )
+        self.table.setSelectionBehavior(
+            QAbstractItemView.SelectionBehavior.SelectRows
+        )
+        self.table.setSelectionMode(
+            QAbstractItemView.SelectionMode.ExtendedSelection
+        )
+        self.table.setMinimumHeight(150)
+
+        self.remove_button = QPushButton("Remove selected")
+
+        buttons = QHBoxLayout()
+        buttons.addStretch(1)
+        buttons.addWidget(self.remove_button)
+
+        layout = QVBoxLayout()
+        layout.addWidget(self.table)
+        layout.addLayout(buttons)
+
+        box = QGroupBox("Shortcuts (click one to edit it, tick On to enable)")
+        box.setLayout(layout)
+        return box
+
+    def _build_behaviour(self, config):
 
         behaviour = config.get("behaviour", {})
         outside = behaviour.get("close_on_outside", {})
 
         self.unload_check = QCheckBox(
-            "Unload the web page when the panel is hidden (saves memory)"
+            "Unload the web page when the panel is hidden "
+            "(reloads on open; saves little memory on its own)"
         )
         self.unload_check.setChecked(
             behaviour.get("unload_when_hidden", False)
@@ -255,77 +386,21 @@ class SettingsDialog(QDialog):
         delay_row.addWidget(self.unload_delay)
         delay_row.addStretch(1)
 
-        behaviour_layout = QVBoxLayout()
-        behaviour_layout.addWidget(self.unload_check)
-        behaviour_layout.addLayout(delay_row)
-        behaviour_layout.addWidget(self.outside_tray)
-        behaviour_layout.addWidget(self.outside_shortcut)
+        layout = QVBoxLayout()
+        layout.addWidget(self.unload_check)
+        layout.addLayout(delay_row)
+        layout.addWidget(self.outside_tray)
+        layout.addWidget(self.outside_shortcut)
 
-        behaviour_box = QGroupBox("Behaviour")
-        behaviour_box.setLayout(behaviour_layout)
+        box = QGroupBox("Behaviour")
+        box.setLayout(layout)
+        return box
 
-        # --- Shortcuts table (the main area) ---------------------
+    # --------------------------------------------------------
+    # Signals
+    # --------------------------------------------------------
 
-        self.table = QTableWidget(0, 3)
-        self.table.setHorizontalHeaderLabels(
-            ["Entity", "Action", "Shortcut"]
-        )
-        self.table.verticalHeader().setVisible(False)
-        self.table.horizontalHeader().setSectionResizeMode(
-            0, QHeaderView.ResizeMode.Stretch
-        )
-        self.table.horizontalHeader().setSectionResizeMode(
-            1, QHeaderView.ResizeMode.ResizeToContents
-        )
-        self.table.horizontalHeader().setSectionResizeMode(
-            2, QHeaderView.ResizeMode.ResizeToContents
-        )
-        self.table.setEditTriggers(
-            QTableWidget.EditTrigger.NoEditTriggers
-        )
-        self.table.setSelectionBehavior(
-            QAbstractItemView.SelectionBehavior.SelectRows
-        )
-        self.table.setSelectionMode(
-            QAbstractItemView.SelectionMode.ExtendedSelection
-        )
-        self.table.setMinimumHeight(320)
-
-        self.remove_button = QPushButton("Remove selected")
-
-        bindings_box = QGroupBox(
-            "Shortcuts (click one to edit it)"
-        )
-        bindings_layout = QVBoxLayout(bindings_box)
-        bindings_layout.addWidget(self.table, 1)
-        bindings_layout.addWidget(
-            self.remove_button,
-            alignment=Qt.AlignmentFlag.AlignRight,
-        )
-
-        # --- Status and buttons ----------------------------------
-
-        self.status = QLabel("")
-        self.status.setWordWrap(True)
-
-        self.save_button = QPushButton("Save")
-        self.cancel_button = QPushButton("Cancel")
-
-        buttons = QHBoxLayout()
-        buttons.addStretch(1)
-        buttons.addWidget(self.cancel_button)
-        buttons.addWidget(self.save_button)
-
-        layout = QVBoxLayout(self)
-        layout.addWidget(connection_box)
-        layout.addWidget(add_box)
-        layout.addWidget(panel_box)
-        layout.addWidget(bindings_box, 1)
-        layout.addWidget(behaviour_box)
-        layout.addWidget(self.status)
-        layout.addLayout(buttons)
-
-        # --- Wiring ----------------------------------------------
+    def _wire(self):
 
         self.test_button.clicked.connect(self._test_connection)
         self.reload_button.clicked.connect(self._load_entities)
@@ -333,7 +408,16 @@ class SettingsDialog(QDialog):
             self._refresh_entities
         )
         self.add_button.clicked.connect(self._add_or_update)
+        self.cancel_edit_button.clicked.connect(self._clear_form)
+        self.table.itemSelectionChanged.connect(self._on_selection_changed)
+        self.remove_button.clicked.connect(self._remove_selected)
         self.panel_add_button.clicked.connect(self._add_panel_binding)
+        self.panel_remove_button.clicked.connect(self._remove_panel_selected)
+        self.panel_list.itemChanged.connect(self._on_panel_item_changed)
+        self.save_button.clicked.connect(self._save)
+        self.cancel_button.clicked.connect(self.reject)
+        self.url_edit.textChanged.connect(self._update_dirty)
+        self.token_edit.textChanged.connect(self._update_dirty)
         self.unload_check.toggled.connect(self._update_dirty)
         self.unload_check.toggled.connect(
             lambda on: self.unload_delay.setEnabled(on)
@@ -342,29 +426,38 @@ class SettingsDialog(QDialog):
         self.unload_delay.valueChanged.connect(self._update_dirty)
         self.outside_tray.toggled.connect(self._update_dirty)
         self.outside_shortcut.toggled.connect(self._update_dirty)
-        self.cancel_edit_button.clicked.connect(self._clear_form)
-        self.table.itemSelectionChanged.connect(self._on_selection_changed)
-        self.remove_button.clicked.connect(self._remove_selected)
-        self.save_button.clicked.connect(self._save)
-        self.cancel_button.clicked.connect(self.reject)
-        self.url_edit.textChanged.connect(self._update_dirty)
-        self.token_edit.textChanged.connect(self._update_dirty)
 
-        self._saved_state = self._state_json()
+    # --------------------------------------------------------
+    # Remembered size
+    # --------------------------------------------------------
 
-        self._render_table()
-        self._update_dirty()
+    def _restore_size(self):
 
-        # Load entities straight away when the connection is set up.
-        if self.url_edit.text().strip() and self.token_edit.text().strip():
-            self._load_entities()
+        settings = QSettings(ORG_NAME, APP_NAME)
+
+        width = settings.value("settings/width", DEFAULT_SIZE[0], type=int)
+        height = settings.value("settings/height", DEFAULT_SIZE[1], type=int)
 
         available = QApplication.primaryScreen().availableGeometry()
 
         self.resize(
-            784,
-            min(760, int(available.height() * 0.9)),
+            max(MIN_SIZE[0], min(width, available.width())),
+            max(MIN_SIZE[1], min(height, available.height())),
         )
+
+    def _remember_size(self):
+
+        settings = QSettings(ORG_NAME, APP_NAME)
+
+        settings.setValue("settings/width", self.width())
+        settings.setValue("settings/height", self.height())
+        settings.sync()
+
+    def done(self, result):
+
+        self._remember_size()
+
+        super().done(result)
 
     # --------------------------------------------------------
     # Dirty tracking: Save is enabled only when something changed
@@ -545,7 +638,7 @@ class SettingsDialog(QDialog):
             self.action_combo.addItem(label, action)
 
     # --------------------------------------------------------
-    # Adding, editing, removing bindings
+    # Entity shortcuts
     # --------------------------------------------------------
 
     def _current_keys(self):
@@ -553,6 +646,20 @@ class SettingsDialog(QDialog):
         return self.key_edit.keySequence().toString(
             QKeySequence.SequenceFormat.PortableText
         )
+
+    def _keys_in_use(self, keys, ignore=None):
+        """The binding that already uses these keys, or None."""
+
+        for row, existing in enumerate(self._bindings):
+
+            if row == ignore:
+                continue
+
+            if existing["keys"] == keys:
+
+                return existing
+
+        return None
 
     def _add_or_update(self):
 
@@ -579,23 +686,21 @@ class SettingsDialog(QDialog):
             self.status.setText(reason)
             return
 
-        for row, existing in enumerate(self._bindings):
+        clash = self._keys_in_use(keys, ignore=self._editing_row)
 
-            if row == self._editing_row:
-                continue
+        if clash:
 
-            if existing["keys"] == keys:
-
-                self.status.setText(
-                    f"{keys} is already used by {existing['name']}."
-                )
-                return
+            self.status.setText(
+                f"{keys} is already used by {clash['name']}."
+            )
+            return
 
         binding = {
             "entity": entity_id,
             "action": action,
             "keys": keys,
             "name": self._entities[entity_id]["name"],
+            "enabled": True,
         }
 
         if self._editing_row is None:
@@ -619,6 +724,9 @@ class SettingsDialog(QDialog):
 
         else:
 
+            binding["enabled"] = self._bindings[self._editing_row].get(
+                "enabled", True
+            )
             self._bindings[self._editing_row] = binding
             message = "Updated. Press Save to apply."
 
@@ -628,52 +736,6 @@ class SettingsDialog(QDialog):
         self._update_dirty()
 
         self.status.setText(message)
-
-    def _add_panel_binding(self):
-
-        keys = self.panel_keys.keySequence().toString(
-            QKeySequence.SequenceFormat.PortableText
-        )
-
-        if not keys:
-
-            self.status.setText("Press a key combination first.")
-            return
-
-        reason = kwin_hotkeys.reserved_reason(keys)
-
-        if reason:
-
-            self.status.setText(reason)
-            return
-
-        for existing in self._bindings:
-
-            if existing["keys"] == keys:
-
-                self.status.setText(
-                    f"{keys} is already used by {existing['name']}."
-                )
-                return
-
-        position = next(
-            name for name, button in self.position_buttons.items()
-            if button.isChecked()
-        )
-
-        self._bindings.append({
-            "entity": ha_client.PANEL_DOMAIN,
-            "action": f"toggle:{position}",
-            "keys": keys,
-            "name": "Panel",
-        })
-
-        self.panel_keys.clear()
-
-        self._render_table()
-        self._update_dirty()
-
-        self.status.setText("Added. Press Save to apply.")
 
     def _clear_form(self):
 
@@ -718,16 +780,9 @@ class SettingsDialog(QDialog):
 
             return
 
-        row = rows[0]
-        binding = self._bindings[row]
+        binding_index = self._entity_index[rows[0]]
+        binding = self._bindings[binding_index]
         domain = binding["entity"].split(".", 1)[0]
-
-        if binding["entity"] == ha_client.PANEL_DOMAIN:
-
-            self.status.setText(
-                "Panel shortcuts are removed and added again to change them."
-            )
-            return
 
         category_index = self.category_combo.findData(domain)
 
@@ -754,7 +809,7 @@ class SettingsDialog(QDialog):
             QKeySequence(binding["keys"])
         )
 
-        self._editing_row = row
+        self._editing_row = binding_index
 
         self.add_button.setText("Update shortcut")
         self.cancel_edit_button.setVisible(True)
@@ -765,28 +820,39 @@ class SettingsDialog(QDialog):
 
     def _remove_selected(self):
 
-        rows = sorted(
-            {index.row() for index in self.table.selectedIndexes()},
-            reverse=True,
-        )
+        indices = {
+            self._entity_index[index.row()]
+            for index in self.table.selectedIndexes()
+        }
 
-        for row in rows:
+        self._remove_bindings(indices)
 
-            del self._bindings[row]
+    def _remove_bindings(self, indices):
+
+        for index in sorted(indices, reverse=True):
+
+            del self._bindings[index]
 
         self._clear_form()
 
         self._render_table()
+        self._render_panel_list()
         self._update_dirty()
 
     def _render_table(self):
 
         self.table.blockSignals(True)
 
-        self.table.setRowCount(len(self._bindings))
+        self._entity_index = [
+            index for index, binding in enumerate(self._bindings)
+            if binding["entity"] != ha_client.PANEL_DOMAIN
+        ]
 
-        for row, binding in enumerate(self._bindings):
+        self.table.setRowCount(len(self._entity_index))
 
+        for row, binding_index in enumerate(self._entity_index):
+
+            binding = self._bindings[binding_index]
             domain = binding["entity"].split(".", 1)[0]
 
             try:
@@ -810,7 +876,128 @@ class SettingsDialog(QDialog):
                 QTableWidgetItem(binding["keys"]),
             )
 
+            on = QCheckBox()
+            on.setChecked(binding.get("enabled", True))
+            on.setToolTip("Enabled")
+            on.toggled.connect(
+                lambda checked, i=binding_index: self._set_enabled(i, checked)
+            )
+
+            holder = QWidget()
+            holder_layout = QHBoxLayout(holder)
+            holder_layout.setContentsMargins(0, 0, 0, 0)
+            holder_layout.addWidget(on, alignment=Qt.AlignmentFlag.AlignCenter)
+
+            self.table.setCellWidget(row, 3, holder)
+
         self.table.blockSignals(False)
+
+    def _set_enabled(self, index, enabled):
+
+        self._bindings[index]["enabled"] = bool(enabled)
+
+        self._update_dirty()
+
+    # --------------------------------------------------------
+    # Panel shortcuts (own section, with enable toggles)
+    # --------------------------------------------------------
+
+    def _add_panel_binding(self):
+
+        keys = self.panel_keys.keySequence().toString(
+            QKeySequence.SequenceFormat.PortableText
+        )
+
+        if not keys:
+
+            self.status.setText("Press a key combination first.")
+            return
+
+        reason = kwin_hotkeys.reserved_reason(keys)
+
+        if reason:
+
+            self.status.setText(reason)
+            return
+
+        clash = self._keys_in_use(keys)
+
+        if clash:
+
+            self.status.setText(
+                f"{keys} is already used by {clash['name']}."
+            )
+            return
+
+        position = next(
+            name for name, button in self.position_buttons.items()
+            if button.isChecked()
+        )
+
+        self._bindings.append({
+            "entity": ha_client.PANEL_DOMAIN,
+            "action": f"toggle:{position}",
+            "keys": keys,
+            "name": "Panel",
+            "enabled": True,
+        })
+
+        self.panel_keys.clear()
+
+        self._render_panel_list()
+        self._update_dirty()
+
+        self.status.setText("Added. Press Save to apply.")
+
+    def _render_panel_list(self):
+
+        self.panel_list.blockSignals(True)
+        self.panel_list.clear()
+
+        self._panel_index = [
+            index for index, binding in enumerate(self._bindings)
+            if binding["entity"] == ha_client.PANEL_DOMAIN
+        ]
+
+        for binding_index in self._panel_index:
+
+            binding = self._bindings[binding_index]
+
+            item = QListWidgetItem(
+                f"{ha_client.action_label(ha_client.PANEL_DOMAIN, binding['action'])}"
+                f"   —   {binding['keys']}"
+            )
+            item.setFlags(
+                item.flags() | Qt.ItemFlag.ItemIsUserCheckable
+            )
+            item.setCheckState(
+                Qt.CheckState.Checked
+                if binding.get("enabled", True)
+                else Qt.CheckState.Unchecked
+            )
+            item.setData(Qt.ItemDataRole.UserRole, binding_index)
+
+            self.panel_list.addItem(item)
+
+        self.panel_list.blockSignals(False)
+
+    def _on_panel_item_changed(self, item):
+
+        binding_index = item.data(Qt.ItemDataRole.UserRole)
+
+        self._set_enabled(
+            binding_index,
+            item.checkState() == Qt.CheckState.Checked,
+        )
+
+    def _remove_panel_selected(self):
+
+        indices = {
+            item.data(Qt.ItemDataRole.UserRole)
+            for item in self.panel_list.selectedItems()
+        }
+
+        self._remove_bindings(indices)
 
     # --------------------------------------------------------
     # Save keeps the dialog open; Cancel closes it
