@@ -67,6 +67,11 @@ class _ItemAdaptor(QDBusAbstractAdaptor):
 
         return self._item.icon_name
 
+    @Property(str)
+    def IconThemePath(self):
+
+        return self._item.icon_theme_path
+
     @Property(bool)
     def ItemIsMenu(self):
 
@@ -109,13 +114,21 @@ class TrayItem(QObject):
     secondary_activated = Signal(int, int)
     context_requested = Signal(int, int)
 
-    def __init__(self, item_id, title, icon_name, parent=None):
+    def __init__(
+        self,
+        item_id,
+        title,
+        icon_name,
+        icon_theme_path="",
+        parent=None,
+    ):
 
         super().__init__(parent)
 
         self.item_id = item_id
         self.title = title
         self.icon_name = icon_name
+        self.icon_theme_path = icon_theme_path
 
         bus = QDBusConnection.sessionBus()
 

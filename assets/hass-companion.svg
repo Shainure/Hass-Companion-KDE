@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1F2F40"/>
+      <stop offset="1" stop-color="#121C27"/>
+    </linearGradient>
+    <linearGradient id="house" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#5BD0FF"/>
+      <stop offset="1" stop-color="#18A7E0"/>
+    </linearGradient>
+  </defs>
+  <!-- Rounded background -->
+  <rect x="4" y="4" width="120" height="120" rx="26" fill="url(#bg)"/>
+  <!-- House: roof and body as one shape -->
+  <path d="M64 24 L108 58 L108 104 Q108 108 104 108 L24 108 Q20 108 20 104 L20 58 Z"
+        fill="url(#house)"/>
+  <!-- Door cut out of the body -->
+  <rect x="54" y="80" width="20" height="28" rx="3" fill="#121C27"/>
+  <!-- Status dot: "connected" indicator -->
+  <circle cx="92" cy="38" r="8" fill="#7CE38B"/>
+</svg>

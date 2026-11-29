@@ -13,6 +13,7 @@ from PySide6.QtCore import (
 
 from PySide6.QtGui import (
     QGuiApplication,
+    QIcon,
     QKeySequence,
     QRegion,
     QShortcut,
@@ -35,15 +36,26 @@ from PySide6.QtWebEngineWidgets import (
     QWebEngineView,
 )
 
+import copy
+from concurrent.futures import ThreadPoolExecutor
+
+import config
+import ha_client
+from global_shortcuts import GlobalShortcuts
+import ha_icon
 from layershell_bridge import configure_window
+from settings_dialog import SettingsDialog
 from tray_item import TrayItem
+from url_dialog import UrlDialog
 
 
 # ============================================================
 # Configuration
 # ============================================================
 
-HA_URL = "https://homeassistant.example"
+# Home Assistant URL, token and shortcuts are read from
+# ~/.config/hass-companion/config.json (see src/config.py).
+app_config = config.load()
 
 DEFAULT_WIDTH = 900
 DEFAULT_HEIGHT = 650
@@ -63,6 +75,16 @@ RESIZE_BORDER = 24
 
 MENU_WIDTH = 240
 
+ASSETS_DIR = Path(__file__).resolve().parent.parent / "assets"
+
+FALLBACK_ICON = ASSETS_DIR / "hass-companion.svg"
+
+
+def current_icon_path():
+    """The HA favicon for the configured instance, else the bundled icon."""
+
+    return ha_icon.get(app_config["ha_url"]) or FALLBACK_ICON
+
 APP_NAME = "HASS Companion"
 ORG_NAME = "HASS Companion"
 PROFILE_NAME = "HASSCompanion"
@@ -79,6 +101,7 @@ app.setApplicationDisplayName(APP_NAME)
 app.setOrganizationName(ORG_NAME)
 app.setDesktopFileName("hass-companion")
 app.setQuitOnLastWindowClosed(False)
+app.setWindowIcon(QIcon(str(current_icon_path())))
 
 
 # ============================================================
@@ -196,9 +219,11 @@ window.resize(
 # Load Home Assistant
 # ============================================================
 
-window.setUrl(
-    QUrl(HA_URL)
-)
+if app_config["ha_url"]:
+
+    window.setUrl(
+        QUrl(app_config["ha_url"])
+    )
 
 
 # ============================================================
@@ -231,6 +256,18 @@ panel_screen = None
 panel_origin = QPoint()
 
 
+def panel_window_handle():
+    """The panel's current QWindow.
+
+    Do not cache it: setUrl() on a web view that is not shown yet
+    deletes its native window, which leaves a cached handle dangling.
+    """
+
+    window.winId()
+
+    return window.windowHandle()
+
+
 def set_panel_origin(screen, global_x, global_y):
     """Move the panel so its top-left is at global (x, y)."""
 
@@ -247,7 +284,7 @@ def set_panel_origin(screen, global_x, global_y):
 
     # Layer-shell margins are relative to the screen's top-left.
     configure_window(
-        qt_window,
+        panel_window_handle(),
         screen,
         left_margin=global_x - geometry.x(),
         top_margin=global_y - geometry.y(),
@@ -702,9 +739,43 @@ def restore_default_size():
 last_click = None
 
 
+url_dialog = None
+
+
+def ask_url_then(callback):
+    """First run: ask for the Home Assistant address, then continue.
+
+    Non-blocking: exec() would stall the tray's D-Bus call while open.
+    """
+
+    global url_dialog
+
+    url_dialog = UrlDialog(app_config["ha_url"])
+
+    def accepted():
+
+        new_config = copy.deepcopy(app_config)
+        new_config["ha_url"] = url_dialog.url()
+
+        save_app_config(new_config)
+
+        callback()
+
+    url_dialog.accepted.connect(accepted)
+
+    url_dialog.show()
+    url_dialog.raise_()
+    url_dialog.activateWindow()
+
+
 def show_at(x, y):
 
     global last_click
+
+    if not app_config["ha_url"]:
+
+        ask_url_then(lambda: show_at(x, y))
+        return
 
     last_click = (x, y)
 
@@ -901,6 +972,10 @@ tray_menu = TrayMenu([
         restore_default_size,
     ),
     (
+        "Shortcuts and settings…",
+        lambda: open_settings(),
+    ),
+    (
         "Quit",
         app.quit,
     ),
@@ -914,7 +989,7 @@ tray_menu = TrayMenu([
 tray = TrayItem(
     "hass-companion",
     APP_NAME,
-    "computer",
+    str(current_icon_path()),
 )
 
 tray.activated.connect(
@@ -924,6 +999,138 @@ tray.activated.connect(
 tray.context_requested.connect(
     show_tray_menu
 )
+
+
+# ============================================================
+# Home Assistant scripts and global shortcuts
+# ============================================================
+
+script_executor = ThreadPoolExecutor(max_workers=2)
+
+hotkeys = GlobalShortcuts(
+    lambda entity_id: run_entity(entity_id)
+)
+
+bound_shortcuts = set()
+
+
+def run_entity(entity_id):
+
+    cfg = app_config
+
+    if not cfg["token"]:
+
+        print(
+            f"Cannot run {entity_id}: no access token set",
+            file=sys.stderr,
+            flush=True,
+        )
+        return
+
+    def work():
+
+        try:
+
+            ha_client.call_entity(
+                cfg["ha_url"],
+                cfg["token"],
+                entity_id,
+            )
+
+            print(
+                f"Ran {entity_id}",
+                flush=True,
+            )
+
+        except ha_client.HAError as exc:
+
+            print(
+                f"{entity_id} failed: {exc}",
+                file=sys.stderr,
+                flush=True,
+            )
+
+    script_executor.submit(work)
+
+
+def apply_shortcuts():
+    """Bind every configured shortcut and clear removed ones."""
+
+    global bound_shortcuts
+
+    wanted = {
+        entity_id: info
+        for entity_id, info in app_config["shortcuts"].items()
+        if info.get("keys")
+    }
+
+    for entity_id in bound_shortcuts - wanted.keys():
+
+        try:
+            hotkeys.bind(entity_id, entity_id, "")
+        except RuntimeError as exc:
+            print(
+                f"Could not clear shortcut for {entity_id}: {exc}",
+                file=sys.stderr,
+                flush=True,
+            )
+
+    for entity_id, info in wanted.items():
+
+        try:
+            hotkeys.bind(
+                entity_id,
+                info.get("name", entity_id),
+                info["keys"],
+            )
+        except RuntimeError as exc:
+            print(
+                f"Could not bind {info['keys']} to {entity_id}: {exc}",
+                file=sys.stderr,
+                flush=True,
+            )
+
+    bound_shortcuts = set(wanted)
+
+
+def save_app_config(new_config):
+
+    global app_config
+
+    old_url = app_config["ha_url"]
+
+    app_config = new_config
+
+    config.save(app_config)
+
+    apply_shortcuts()
+
+    if app_config["ha_url"] != old_url and app_config["ha_url"]:
+
+        window.setUrl(
+            QUrl(app_config["ha_url"])
+        )
+
+        # The tray icon is read at startup, so a new instance's
+        # favicon shows after a restart.
+        ha_icon.get(app_config["ha_url"])
+
+
+settings_dialog = None
+
+
+def open_settings():
+
+    global settings_dialog
+
+    settings_dialog = SettingsDialog(
+        copy.deepcopy(app_config),
+        save_app_config,
+    )
+
+    settings_dialog.show()
+    settings_dialog.raise_()
+    settings_dialog.activateWindow()
 
 
 # ============================================================
@@ -938,6 +1145,8 @@ app.aboutToQuit.connect(
 # ============================================================
 # Start (hidden until the tray icon is clicked)
 # ============================================================
+
+apply_shortcuts()
 
 sys.exit(
     app.exec()

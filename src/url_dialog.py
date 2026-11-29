@@ -1,0 +1,66 @@
+"""First-run dialog that asks for the Home Assistant address."""
+
+from urllib.parse import urlparse
+
+from PySide6.QtWidgets import (
+    QDialog,
+    QDialogButtonBox,
+    QLabel,
+    QLineEdit,
+    QVBoxLayout,
+)
+
+
+class UrlDialog(QDialog):
+
+    def __init__(self, current_url="", parent=None):
+
+        super().__init__(parent)
+
+        self.setWindowTitle("Home Assistant address")
+
+        self.url_edit = QLineEdit(current_url)
+        self.url_edit.setPlaceholderText(
+            "https://your-home-assistant.example:8123"
+        )
+
+        self.error = QLabel("")
+        self.error.setWordWrap(True)
+
+        intro = QLabel(
+            "Enter the address of your Home Assistant. "
+            "You can change it later in Settings."
+        )
+        intro.setWordWrap(True)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Save
+            | QDialogButtonBox.StandardButton.Cancel
+        )
+        buttons.accepted.connect(self._validate)
+        buttons.rejected.connect(self.reject)
+
+        layout = QVBoxLayout(self)
+        layout.addWidget(intro)
+        layout.addWidget(self.url_edit)
+        layout.addWidget(self.error)
+        layout.addWidget(buttons)
+
+        self.setMinimumWidth(460)
+
+    def url(self):
+
+        return self.url_edit.text().strip().rstrip("/")
+
+    def _validate(self):
+
+        parsed = urlparse(self.url())
+
+        if parsed.scheme not in ("http", "https") or not parsed.netloc:
+
+            self.error.setText(
+                "Enter a full address starting with http:// or https://"
+            )
+            return
+
+        self.accept()
