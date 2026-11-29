@@ -11,9 +11,9 @@ It is a cut-down, Linux-first take on [HASS.Agent](https://github.com/LAB02-Rese
 
 ## Features
 
-- **Tray panel.** Left-click the tray icon to show or hide the Home Assistant panel. The panel sits just below the top bar, centred on the click.
+- **Tray panel.** Left-click the tray icon to show or hide the Home Assistant panel. The panel appears just inside the taskbar, centred on the icon. The taskbar can be on any screen edge: set its edge and thickness in Settings.
 - **Tray menu.** Right-click for: Open Home Assistant, Restore Default Size, Shortcuts and settings, and Quit.
-- **Resizable panel.** Drag the left, right or bottom edge. The size is remembered.
+- **Resizable panel.** Drag an edge to resize; the size is remembered. The tray panel cannot be resized from the taskbar's side, and a shortcut panel cannot be resized from the sides it is anchored to. Settings can also set the size exactly, restore the default size (900 × 650 px), or turn mouse resizing off.
 - **Persistent login.** The web session is kept between restarts.
 - **Global shortcuts.** Bind a key combination to an action on an entity. Shortcuts are registered by a small KWin script, so they work while any other application has focus. `Ctrl+Alt+F1`–`F12` and `Ctrl+Alt+Backspace` are reserved by Linux and cannot be used.
 - **Shortcut settings.** Choose a category, entity, and action, then press the key combination. The list of entities loads automatically when Settings opens.

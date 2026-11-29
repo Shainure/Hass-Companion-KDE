@@ -462,12 +462,19 @@ class SettingsDialog(QDialog):
             remembered.value("window/height", DEFAULT_HEIGHT, type=int)
         )
 
+        self.restore_size_button = QPushButton("Restore default size")
+        self.restore_size_button.setToolTip(
+            f"Set the panel back to {DEFAULT_WIDTH} × {DEFAULT_HEIGHT} px"
+        )
+
         size_row = QHBoxLayout()
         size_row.addWidget(QLabel("Panel size: width"))
         size_row.addWidget(self.width_spin)
         size_row.addSpacing(12)
         size_row.addWidget(QLabel("height"))
         size_row.addWidget(self.height_spin)
+        size_row.addSpacing(12)
+        size_row.addWidget(self.restore_size_button)
         size_row.addStretch(1)
 
         layout = QVBoxLayout()
@@ -519,6 +526,7 @@ class SettingsDialog(QDialog):
         self.taskbar_thickness.valueChanged.connect(self._update_dirty)
         self.resize_check.toggled.connect(self._update_dirty)
         self.width_spin.valueChanged.connect(self._update_dirty)
+        self.restore_size_button.clicked.connect(self._restore_default_size)
         self.height_spin.valueChanged.connect(self._update_dirty)
 
     # --------------------------------------------------------
@@ -556,6 +564,33 @@ class SettingsDialog(QDialog):
     # --------------------------------------------------------
     # Dirty tracking: Save is enabled only when something changed
     # --------------------------------------------------------
+
+    def _restore_default_size(self):
+        """Ask first, then put the default size in the fields (Save applies it)."""
+
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setWindowTitle("Restore default size?")
+        box.setText(
+            f"Set the panel size back to the default, "
+            f"{DEFAULT_WIDTH} × {DEFAULT_HEIGHT} px?"
+        )
+        box.setInformativeText(
+            f"The current size is {self.width_spin.value()} × "
+            f"{self.height_spin.value()} px. Press Save afterwards to apply."
+        )
+        accept = box.addButton("Restore", QMessageBox.ButtonRole.AcceptRole)
+        box.addButton("Cancel", QMessageBox.ButtonRole.RejectRole)
+        box.setDefaultButton(accept)
+        box.exec()
+
+        if box.clickedButton() is not accept:
+            return
+
+        self.width_spin.setValue(DEFAULT_WIDTH)
+        self.height_spin.setValue(DEFAULT_HEIGHT)
+
+        self.status.setText("Default size set. Press Save to apply.")
 
     def set_panel_size(self, width, height):
         """Show a size the panel reports, without marking the dialog dirty."""
