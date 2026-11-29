@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QKeySequenceEdit,
     QLabel,
     QLineEdit,
+    QMessageBox,
     QPushButton,
     QSizePolicy,
     QStyle,
@@ -461,16 +462,6 @@ class SettingsDialog(QDialog):
             if row == self._editing_row:
                 continue
 
-            if (
-                existing["entity"] == entity_id
-                and existing["action"] == action
-            ):
-
-                self.status.setText(
-                    "This entity already has that action bound."
-                )
-                return
-
             if existing["keys"] == keys:
 
                 self.status.setText(
@@ -486,6 +477,20 @@ class SettingsDialog(QDialog):
         }
 
         if self._editing_row is None:
+
+            existing_count = sum(
+                1 for item in self._bindings
+                if item["entity"] == entity_id
+            )
+
+            if existing_count and QMessageBox.question(
+                self,
+                "Add another shortcut?",
+                f"{self._entities[entity_id]['name']} already has "
+                f"{existing_count} shortcut(s). Add another one?",
+            ) != QMessageBox.StandardButton.Yes:
+
+                return
 
             self._bindings.append(binding)
             message = "Added. Press Save to apply."
