@@ -106,17 +106,23 @@ settings = QSettings(
 # Persistent WebEngine profile
 # ============================================================
 
-default_screen = None
+def find_screen(name):
+    """The current QScreen called name, or the primary screen.
 
-for screen in app.screens():
+    Qt deletes a QScreen when its monitor is unplugged or switched off, so
+    no QScreen is kept between calls. Each use looks it up again by name.
+    """
 
-    if screen.name() == TARGET_SCREEN:
-        default_screen = screen
-        break
+    for screen in app.screens():
 
-if default_screen is None:
+        if screen.name() == name:
+            return screen
 
-    default_screen = app.primaryScreen()
+    return app.primaryScreen()
+
+
+def target_screen():
+    return find_screen(TARGET_SCREEN)
 
 
 # ============================================================
@@ -362,7 +368,7 @@ def taskbar_settings():
 def default_click_point():
     """Where a click on the taskbar would be, if none was given."""
 
-    geometry = default_screen.geometry()
+    geometry = target_screen().geometry()
 
     return placement.default_click_point(
         (geometry.x(), geometry.y(), geometry.width(), geometry.height()),
@@ -542,7 +548,7 @@ def show_tray_menu(x, y):
 
     screen = QGuiApplication.screenAt(
         QPoint(x, y)
-    ) or default_screen
+    ) or target_screen()
 
     geometry = screen.geometry()
 
@@ -786,6 +792,7 @@ def open_settings():
 # ============================================================
 
 app.aboutToQuit.connect(panel.stop)
+app.aboutToQuit.connect(hotkeys.unload)
 
 desktop_entry.ensure(
     exec_path=str(Path(__file__).resolve().parent.parent / "hass-companion"),

@@ -8,13 +8,16 @@ Note: Ctrl+Alt+F1..F12 switch virtual terminals on Linux and must not
 be bound. Settings refuses them (see RESERVED_KEYS).
 """
 
+import configparser
 import hashlib
 import json
 import os
 import re
+import subprocess
 from pathlib import Path
 
 from PySide6.QtCore import ClassInfo, QObject, Slot
+from PySide6.QtGui import QKeySequence
 from PySide6.QtDBus import (
     QDBusAbstractAdaptor,
     QDBusConnection,
@@ -63,7 +66,7 @@ def shortcut_name(action_id, keys):
 
     digest = hashlib.sha1(keys.encode()).hexdigest()[:8]
 
-    return f"hass_companion_{safe}_{digest}"
+    return f"hcbind_{safe}_{digest}"
 
 
 def build_script(bindings):
@@ -89,6 +92,170 @@ def build_script(bindings):
         )
 
     return "\n".join(lines) + "\n"
+
+
+KDE_SHORTCUTS_FILE = (
+    Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
+    / "kglobalshortcutsrc"
+)
+
+KGLOBALACCEL = ("org.kde.kglobalaccel", "/kglobalaccel", "org.kde.KGlobalAccel")
+
+# Components this app used in earlier versions. Nothing registers them now,
+# so everything they hold is stale.
+OLD_COMPONENTS = ["hass_companion", "hass_companion_test", "hass_companion_desktop"]
+
+# Config sections (in kglobalshortcutsrc) that belong to those components.
+OLD_SECTIONS = {
+    "hass_companion",
+    "hass_companion_test",
+    "hass_companion_desktop",
+    "services][hass_companion.desktop",
+}
+
+
+# Upper limit for each helper process, so a hung service cannot freeze Settings.
+HELPER_TIMEOUT = 10
+
+
+def _run_helper(command):
+    """Run a helper command. Returns the CompletedProcess, or None if it failed."""
+
+    try:
+        return subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            timeout=HELPER_TIMEOUT,
+        )
+
+    except (OSError, subprocess.TimeoutExpired) as exc:
+
+        print(f"Helper command failed: {' '.join(command[:3])}: {exc}", flush=True)
+
+        return None
+
+
+def _busctl_json(*args):
+    """Run a busctl call and return its JSON data, or None on failure."""
+
+    result = _run_helper(["busctl", "--user", "--json=short", "call", *args])
+
+    if result is None or result.returncode != 0 or not result.stdout.strip():
+        return None
+
+    try:
+        return json.loads(result.stdout)["data"]
+
+    except (ValueError, KeyError):
+        return None
+
+
+def _component_actions(component):
+
+    data = _busctl_json(
+        "org.kde.kglobalaccel",
+        f"/component/{component}",
+        "org.kde.kglobalaccel.Component",
+        "shortcutNames",
+    )
+
+    return data[0] if data else []
+
+
+def _unregister(component, action):
+
+    _run_helper(
+        ["busctl", "--user", "call", *KGLOBALACCEL, "unregister", "ss",
+         component, action],
+    )
+
+
+def external_owners(keys):
+    """Names of other shortcuts already using these keys (not this app's)."""
+
+    key = int(QKeySequence(keys)[0].toCombined())
+
+    data = _busctl_json(*KGLOBALACCEL, "getGlobalShortcutsByKey", "i", str(key))
+
+    if not data:
+        return []
+
+    owners = []
+
+    for entry in data[0]:
+
+        action, friendly, component, component_friendly = entry[:4]
+
+        if component == "kwin" and action.startswith("hcbind_"):
+            continue
+
+        owners.append(f"{component_friendly}: {friendly}")
+
+    return owners
+
+
+def clean_stale(current_names):
+    """Remove leftover HASS shortcuts that the current script does not use.
+
+    KDE keeps every shortcut that was ever registered and refuses a key that
+    two actions claim, so a leftover can silently disable a working shortcut.
+    """
+
+    for component in OLD_COMPONENTS:
+
+        for action in _component_actions(component):
+            _unregister(component, action)
+
+    for action in _component_actions("kwin"):
+
+        if (
+            action.startswith(("hass_companion_", "hcbind_", "hassProbe"))
+        ) and action not in current_names:
+            _unregister("kwin", action)
+
+    _remove_stale_config(current_names)
+
+
+def _remove_stale_config(current_names):
+    """Delete the matching entries from kglobalshortcutsrc, so they do not return."""
+
+    if not KDE_SHORTCUTS_FILE.exists():
+        return
+
+    parser = configparser.ConfigParser(interpolation=None, strict=False)
+    parser.optionxform = str
+    parser.read(KDE_SHORTCUTS_FILE)
+
+    stale = []
+
+    for section in parser.sections():
+
+        if section in OLD_SECTIONS:
+
+            stale.extend((section, key) for key in parser[section])
+
+        elif section == "kwin":
+
+            stale.extend(
+                (section, key) for key in parser[section]
+                if key.startswith(("hass_companion_", "hcbind_", "hassProbe"))
+                and key not in current_names
+            )
+
+    for section, key in stale:
+
+        group_args = []
+
+        if section == "services][hass_companion.desktop":
+            group_args = ["--group", "services", "--group", "hass_companion.desktop"]
+        else:
+            group_args = ["--group", section]
+
+        _run_helper(
+            ["kwriteconfig6", "--file", "kglobalshortcutsrc", *group_args,
+             "--key", key, "--delete"],
+        )
 
 
 class _Receiver(QObject):
@@ -151,6 +318,18 @@ class KWinHotkeys:
             self._bus,
         )
 
+    def unload(self):
+        """Remove the shortcut script, so the next start begins clean."""
+
+        # Unload until KWin has no copy left (each copy holds its keys).
+        # An error reply has no arguments, so stop there too.
+        while True:
+
+            args = self._scripting.call("unloadScript", SCRIPT_NAME).arguments()
+
+            if not args or not args[0]:
+                break
+
     def apply(self, bindings):
         """Replace all shortcuts with bindings: list of (id, title, keys)."""
 
@@ -160,8 +339,18 @@ class KWinHotkeys:
 
         script_path.write_text(build_script(bindings))
 
+        current_names = {
+            shortcut_name(action_id, keys)
+            for action_id, _title, keys in bindings
+        }
+
         # Reload so the new key set replaces the old one.
         self._scripting.call("unloadScript", SCRIPT_NAME)
+
+        # Remove leftovers before the new script claims its keys: KDE refuses
+        # a key that a stale action still holds, and the new binding would
+        # then never fire.
+        clean_stale(current_names)
 
         reply = self._scripting.call(
             "loadScript",
@@ -175,17 +364,10 @@ class KWinHotkeys:
                 "KWin did not load the shortcut script"
             )
 
-        script_id = reply.arguments()[0]
+        # Start the loaded scripts. Calling run() on the single script does not
+        # register its shortcuts with KWin; the scripting-level start does.
+        started = self._scripting.call("start")
 
-        script = QDBusInterface(
-            "org.kde.KWin",
-            f"/Scripting/Script{script_id}",
-            "org.kde.kwin.Script",
-            self._bus,
-        )
+        if started.type() == QDBusMessage.MessageType.ErrorMessage:
 
-        result = script.call("run")
-
-        if result.type() == QDBusMessage.MessageType.ErrorMessage:
-
-            raise RuntimeError(result.errorMessage())
+            raise RuntimeError(started.errorMessage())

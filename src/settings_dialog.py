@@ -761,7 +761,11 @@ class SettingsDialog(QDialog):
         self.category_combo.blockSignals(True)
         self.category_combo.clear()
 
-        for domain in ha_client.CATEGORIES:
+        # Alphabetical by label, so the list is easy to scan.
+        for domain in sorted(
+            ha_client.CATEGORIES,
+            key=lambda d: ha_client.CATEGORIES[d].lower(),
+        ):
 
             if any(item["domain"] == domain for item in entities):
 
@@ -887,6 +891,9 @@ class SettingsDialog(QDialog):
             self.status.setText(
                 f"{keys} is already used by {clash['name']}."
             )
+            return
+
+        if not self._confirm_free_keys(keys):
             return
 
         binding = {
@@ -1092,6 +1099,21 @@ class SettingsDialog(QDialog):
     # Panel shortcuts (own section, with enable toggles)
     # --------------------------------------------------------
 
+    def _confirm_free_keys(self, keys):
+        """Warn when another shortcut already uses these keys. True to go on."""
+
+        owners = kwin_hotkeys.external_owners(keys)
+
+        if not owners:
+            return True
+
+        return QMessageBox.question(
+            self,
+            "Key already in use",
+            f"{keys} is already used by: {', '.join(owners)}.\n\n"
+            "Add it anyway? Two shortcuts with the same keys can disable each other.",
+        ) == QMessageBox.StandardButton.Yes
+
     def _current_position(self):
 
         return next(
@@ -1148,17 +1170,26 @@ class SettingsDialog(QDialog):
 
             reason = kwin_hotkeys.reserved_reason(panel["keys"])
 
-            clash = self._keys_in_use(panel["keys"])
-
             if reason:
                 self.status.setText(reason)
                 return
 
-            if clash and clash.get("name") != "Panel":
-                self.status.setText(
-                    f"{panel['keys']} is already used by {clash['name']}."
-                )
-                return
+            # A disabled panel shortcut is never registered, so its keys
+            # cannot clash with anything.
+            if panel["enabled"]:
+
+                clash = self._keys_in_use(panel["keys"])
+
+                if clash and clash.get("name") != "Panel":
+                    self.status.setText(
+                        f"{panel['keys']} is already used by {clash['name']}."
+                    )
+                    return
+
+                panel_changed = panel["keys"] != (self._panel or {}).get("keys")
+
+                if panel_changed and not self._confirm_free_keys(panel["keys"]):
+                    return
 
         state = self._state()
 

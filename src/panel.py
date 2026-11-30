@@ -142,17 +142,23 @@ profile.setPersistentCookiesPolicy(
 # ============================================================
 
 
-default_screen = None
+def find_screen(name):
+    """The current QScreen called name, or the primary screen.
 
-for screen in app.screens():
+    Qt deletes a QScreen when its monitor is unplugged or switched off, so
+    no QScreen is kept between calls. Each use looks it up again by name.
+    """
 
-    if screen.name() == TARGET_SCREEN:
-        default_screen = screen
-        break
+    for screen in app.screens():
 
-if default_screen is None:
+        if screen.name() == name:
+            return screen
 
-    default_screen = app.primaryScreen()
+    return app.primaryScreen()
+
+
+def target_screen():
+    return find_screen(TARGET_SCREEN)
 
 
 # ============================================================
@@ -245,8 +251,27 @@ if qt_window is None:
 # expose the global pointer position to the app.
 # ============================================================
 
-panel_screen = None
+panel_screen_name = None
 panel_origin = QPoint()
+
+
+def current_panel_screen():
+    """The screen the panel is on now, looked up fresh.
+
+    Returns None when that monitor has been removed. Resizing must then stop:
+    panel_origin is in the removed screen's space, and clamping it against
+    another screen would make the panel jump.
+    """
+
+    if panel_screen_name is None:
+        return target_screen()
+
+    for screen in app.screens():
+
+        if screen.name() == panel_screen_name:
+            return screen
+
+    return None
 
 
 def panel_window_handle():
@@ -264,9 +289,9 @@ def panel_window_handle():
 def set_panel_origin(screen, global_x, global_y):
     """Move the panel so its top-left is at global (x, y)."""
 
-    global panel_screen, panel_origin
+    global panel_screen_name, panel_origin
 
-    panel_screen = screen
+    panel_screen_name = screen.name()
 
     panel_origin = QPoint(
         global_x,
@@ -308,7 +333,7 @@ def place_window(x, y):
 
     screen = QGuiApplication.screenAt(
         QPoint(x, y)
-    ) or default_screen
+    ) or target_screen()
 
     edge, thickness = taskbar_settings()
 
@@ -329,7 +354,7 @@ def default_click_point():
     """Where a click on the taskbar would be, if none was given."""
 
     return placement.default_click_point(
-        screen_tuple(default_screen),
+        screen_tuple(target_screen()),
         taskbar_settings()[0],
     )
 
@@ -340,7 +365,7 @@ def place_at_position(name):
     edge, thickness = taskbar_settings()
 
     left, top = placement.position_origin(
-        screen_tuple(default_screen),
+        screen_tuple(target_screen()),
         name,
         window.width(),
         window.height(),
@@ -348,7 +373,7 @@ def place_at_position(name):
         thickness,
     )
 
-    set_panel_origin(default_screen, left, top)
+    set_panel_origin(target_screen(), left, top)
 
 
 place_window(*default_click_point())
@@ -572,6 +597,11 @@ class ResizeOverlay(QWidget):
 
     def continue_resize(self, pos):
 
+        panel_monitor = current_panel_screen()
+
+        if panel_monitor is None:
+            return
+
         # Global pointer position from the panel origin.
         pointer_x = panel_origin.x() + pos.x()
         pointer_y = panel_origin.y() + pos.y()
@@ -590,7 +620,7 @@ class ResizeOverlay(QWidget):
 
             left = max(
                 left,
-                panel_screen.geometry().x(),
+                panel_monitor.geometry().x(),
             )
 
             right = self.start_right
@@ -611,7 +641,7 @@ class ResizeOverlay(QWidget):
 
             top = max(
                 top,
-                panel_screen.geometry().y(),
+                panel_monitor.geometry().y(),
             )
 
             bottom = self.start_bottom
@@ -629,7 +659,7 @@ class ResizeOverlay(QWidget):
         if left != panel_origin.x() or top != panel_origin.y():
 
             set_panel_origin(
-                panel_screen,
+                panel_monitor,
                 left,
                 top,
             )
