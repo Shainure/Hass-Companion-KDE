@@ -55,7 +55,7 @@ To rebuild after changing `src/layershell_bridge.cpp`, run `./install.sh` again.
 
 ## Troubleshooting
 
-The app writes its output to `~/.cache/hass-companion/app.log`, including every shortcut press it receives. Check it first when a shortcut does nothing.
+For troubleshooting, turn on **Write a debug log file** in Settings → Behaviour. The app then writes its output to `~/.cache/hass-companion/app.log`, including every shortcut press it receives. The option is off by default, and with it off the app writes no log file. The log stays on your machine and is never sent anywhere. Turn it on, reproduce the problem, then check the log.
 
 ## Configuration and security
 

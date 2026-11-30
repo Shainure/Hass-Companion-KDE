@@ -70,6 +70,8 @@ FALLBACK_ICON = ASSETS_DIR / "hass-companion.svg"
 # Settings from config.json. The token stays in this process.
 app_config = config.load()
 
+app_log.set_enabled(app_config["behaviour"].get("debug_log", False))
+
 
 def current_icon_path():
     """The HA favicon for the configured instance, else the bundled icon."""
@@ -735,6 +737,8 @@ def save_app_config(new_config):
     )
 
     app_config = new_config
+
+    app_log.set_enabled(app_config["behaviour"].get("debug_log", False))
 
     if size is not None:
         panel.resize(*size)

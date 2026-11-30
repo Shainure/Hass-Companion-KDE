@@ -418,6 +418,11 @@ class SettingsDialog(QDialog):
         self.unload_delay.setValue(behaviour.get("unload_delay", 5))
         self.unload_delay.setToolTip("0 unloads immediately on hide")
 
+        self.debug_check = QCheckBox(
+            "Write a debug log file (for troubleshooting; off by default)"
+        )
+        self.debug_check.setChecked(behaviour.get("debug_log", False))
+
         self.outside_tray = QCheckBox(
             "Close the panel on an outside click (opened from the tray icon)"
         )
@@ -518,6 +523,8 @@ class SettingsDialog(QDialog):
         layout.addWidget(self.outside_shortcut)
         layout.addWidget(self.unload_check)
         layout.addLayout(delay_row)
+        layout.addWidget(self._divider())
+        layout.addWidget(self.debug_check)
 
         box = QGroupBox("Behaviour")
         box.setLayout(layout)
@@ -559,6 +566,7 @@ class SettingsDialog(QDialog):
         self.taskbar_thickness.valueChanged.connect(self._update_dirty)
         self.resize_check.toggled.connect(self._update_dirty)
         self.autostart_check.toggled.connect(self._update_dirty)
+        self.debug_check.toggled.connect(self._update_dirty)
         self.width_spin.valueChanged.connect(self._update_dirty)
         self.restore_size_button.clicked.connect(self._restore_default_size)
         self.height_spin.valueChanged.connect(self._update_dirty)
@@ -666,6 +674,7 @@ class SettingsDialog(QDialog):
                 "taskbar_thickness": self.taskbar_thickness.value(),
                 "resize_enabled": self.resize_check.isChecked(),
                 "start_with_system": self.autostart_check.isChecked(),
+                "debug_log": self.debug_check.isChecked(),
             },
         }
 

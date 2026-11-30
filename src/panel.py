@@ -979,6 +979,8 @@ def apply_config(new_config):
 
     app_config = new_config
 
+    app_log.set_enabled(app_config.get("behaviour", {}).get("debug_log", False))
+
     allowed_edges = resize_edges_for(
         panel_opened_by or "tray",
         panel_position,
