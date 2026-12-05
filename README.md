@@ -40,19 +40,29 @@ It is a cut-down take on [HASS.Agent](https://github.com/LAB02-Research/HASS.Age
 ## Requirements
 
 - Windows 11 with Python 3.10 or newer (`winget install Python.Python.3.12`). **Not yet tested on real hardware.**
+- The Visual C++ runtime, which Qt needs (`winget install Microsoft.VCRedist.2015+.x64`). Most PCs have it already.
 - PySide6 from pip (includes Qt and QtWebEngine) and `truststore`, which makes HTTPS checks use the Windows certificate store. `install.cmd` installs both.
 - A Home Assistant instance. For normal use, signing in to Home Assistant in the panel is enough.
 - A long-lived access token is **only needed for shortcuts**: the Settings window uses it to list your entities and to run actions. Create one in your Home Assistant profile under Security → Long-lived access tokens. The app does not need it to show the dashboard.
 
 ## Install and run
 
-Run this from the repository folder. It creates the Python environment and installs the dependencies:
+Run this from the repository folder. It finds Python, checks for the Visual C++ runtime, creates the Python environment, installs the dependencies and adds a Start Menu entry:
 
 ```bat
 install.cmd
 ```
 
-Then run `hass-companion.cmd`. Use `hass-companion-debug.cmd` to see the app's output in the console.
+Then start **HASS Companion** from the Start menu, or run `hass-companion.cmd` (no console window). Use `hass-companion-debug.cmd` to see the app's output in a console. The app lives in the tray; the icon may be hidden behind the `^` arrow until you drag it onto the taskbar.
+
+To move it to another PC without internet, copy the repository folder and run `install.cmd` there when online. The environment is created on the target machine, so do not copy `.venv` between PCs.
+
+## Uninstall
+
+1. Turn off "Start HASS Companion when I log in" in Settings, then quit the app from the tray menu.
+2. Delete the repository folder and the Start Menu shortcut `HASS Companion` (in `%APPDATA%\Microsoft\Windows\Start Menu\Programs`).
+3. Remove the saved token, if you kept it in Credential Manager: `cmdkey /delete:HASSCompanion/HomeAssistantToken`.
+4. Optional leftovers: `%APPDATA%\hass-companion` (settings), `%LOCALAPPDATA%\hass-companion` (cache and log), `%LOCALAPPDATA%\HASS Companion` (browser login data), and the registry key `HKEY_CURRENT_USER\Software\HASS Companion` (window size).
 
 ## Troubleshooting
 

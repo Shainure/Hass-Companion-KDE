@@ -1,2 +1,2 @@
-PySide6
-truststore
+PySide6>=6.12,<7
+truststore>=0.10
