@@ -36,6 +36,9 @@ def default_config():
         "ha_url": "",  # set on first run; see url_dialog.py
         "token": "",
         "token_storage": "file",
+        # Off: a redirect from Home Assistant is refused, because the access
+        # token would be sent to wherever it points.
+        "follow_redirects": False,
         "bindings": [],
         "behaviour": {
             "unload_when_hidden": False,

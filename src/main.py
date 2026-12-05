@@ -707,6 +707,7 @@ def run_binding(action_id):
                 cfg["token"],
                 entity_id,
                 action,
+                follow_redirects=cfg.get("follow_redirects", False),
             )
 
             print(

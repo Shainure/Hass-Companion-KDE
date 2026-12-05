@@ -86,6 +86,7 @@ class SettingsDialog(QDialog):
         self._config_url = config["ha_url"]
         self._config_token = config["token"]
         self._config_storage = config.get("token_storage", "file")
+        self._config_redirects = bool(config.get("follow_redirects", False))
 
         # entity_id -> {"entity_id", "name", "domain"}
         self._entities = {}
@@ -231,6 +232,19 @@ class SettingsDialog(QDialog):
         grid.addWidget(self.reload_button, 1, 2)
         grid.addWidget(QLabel("Token stored in"), 2, 0)
         grid.addWidget(self.storage_combo, 2, 1)
+
+        self.redirect_check = QCheckBox(
+            "Follow redirects from Home Assistant (not recommended)"
+        )
+        self.redirect_check.setChecked(self._config_redirects)
+        self.redirect_check.setToolTip(
+            "Off by default. If the server answers with a redirect, your "
+            "access token is sent to the address it names, which could be "
+            "another server."
+        )
+        self.redirect_check.toggled.connect(self._confirm_redirects)
+        grid.addWidget(self.redirect_check, 3, 1)
+
         grid.setColumnStretch(1, 1)
 
         box = QGroupBox("Home Assistant")
@@ -554,6 +568,7 @@ class SettingsDialog(QDialog):
         self.url_edit.textChanged.connect(self._update_dirty)
         self.token_edit.textChanged.connect(self._update_dirty)
         self.storage_combo.currentIndexChanged.connect(self._update_dirty)
+        self.redirect_check.toggled.connect(self._update_dirty)
         self.unload_check.toggled.connect(self._update_dirty)
         self.unload_check.toggled.connect(
             lambda on: self.unload_delay.setEnabled(on)
@@ -659,6 +674,7 @@ class SettingsDialog(QDialog):
             "ha_url": self.url_edit.text().strip(),
             "token": self.token_edit.text().strip(),
             "token_storage": self.storage_combo.currentData(),
+            "follow_redirects": self.redirect_check.isChecked(),
             "window_size": [self.width_spin.value(), self.height_spin.value()],
             "bindings": self._bindings + (
                 [self._panel_state()] if self._panel_state() else []
@@ -702,13 +718,15 @@ class SettingsDialog(QDialog):
             self.status.setText("Enter the Home Assistant URL first.")
             return
 
+        follow_redirects = self.redirect_check.isChecked()
+
         self.test_button.setEnabled(False)
         self.status.setText("Testing connection…")
 
         def work():
 
             self._signals.tested.emit(
-                ha_client.check_connection(url, token)
+                ha_client.check_connection(url, token, follow_redirects)
             )
 
         self._executor.submit(work)
@@ -739,6 +757,8 @@ class SettingsDialog(QDialog):
             )
             return
 
+        follow_redirects = self.redirect_check.isChecked()
+
         self.reload_button.setEnabled(False)
         self.status.setText("Loading entities…")
 
@@ -746,7 +766,9 @@ class SettingsDialog(QDialog):
 
             try:
 
-                entities = ha_client.list_entities(url, token)
+                entities = ha_client.list_entities(
+                    url, token, follow_redirects
+                )
 
             except ha_client.HAError as exc:
 
@@ -1171,7 +1193,63 @@ class SettingsDialog(QDialog):
     # Save keeps the dialog open; Cancel closes it
     # --------------------------------------------------------
 
+    def _confirm_redirects(self, checked):
+        """Ask before turning redirects on; turning them off needs no question."""
+
+        if not checked:
+            return
+
+        answer = QMessageBox.warning(
+            self,
+            "Follow redirects?",
+            "If Home Assistant, or anyone between you and it, answers with a "
+            "redirect, your access token is sent to the address it names. "
+            "That could be a different server controlled by someone else.\n\n"
+            "Only turn this on if your address is known to redirect (for "
+            "example from http to https) and you trust the network.\n\n"
+            "Allow redirects?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+
+        if answer != QMessageBox.StandardButton.Yes:
+
+            self.redirect_check.blockSignals(True)
+            self.redirect_check.setChecked(False)
+            self.redirect_check.blockSignals(False)
+
+    def _confirm_plain_http(self):
+        """True when the URL is fine, or the user accepts an unencrypted one."""
+
+        url = self.url_edit.text().strip()
+
+        if (
+            not ha_client.plain_http_risk(url)
+            or url == self._config_url
+            or url == getattr(self, "_accepted_http_url", None)
+        ):
+            return True
+
+        answer = QMessageBox.warning(
+            self,
+            "Unencrypted address",
+            ha_client.PLAIN_HTTP_WARNING + "\n\nSave this address anyway?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+
+        if answer == QMessageBox.StandardButton.Yes:
+
+            self._accepted_http_url = url
+
+            return True
+
+        return False
+
     def _save(self):
+
+        if not self._confirm_plain_http():
+            return
 
         panel = self._panel_state()
 

@@ -7,8 +7,11 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
     QLabel,
     QLineEdit,
+    QMessageBox,
     QVBoxLayout,
 )
+
+import ha_client
 
 
 class UrlDialog(QDialog):
@@ -62,5 +65,18 @@ class UrlDialog(QDialog):
                 "Enter a full address starting with http:// or https://"
             )
             return
+
+        if ha_client.plain_http_risk(self.url()):
+
+            answer = QMessageBox.warning(
+                self,
+                "Unencrypted address",
+                ha_client.PLAIN_HTTP_WARNING + "\n\nUse this address anyway?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+
+            if answer != QMessageBox.StandardButton.Yes:
+                return
 
         self.accept()
