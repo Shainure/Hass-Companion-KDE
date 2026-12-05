@@ -7,7 +7,8 @@ install() mirrors stdout and stderr, so output reaches the file once it
 is enabled. set_enabled() opens or closes the file. Both the tray process
 and the panel process call it when the setting changes.
 
-The file lives in %LOCALAPPDATA%\\hass-companion\\app.log.
+The file is app.log in the app's cache folder (~/.cache/hass-companion on
+Linux, %LOCALAPPDATA%\\hass-companion on Windows).
 """
 
 import os
@@ -16,7 +17,9 @@ from datetime import datetime
 from pathlib import Path
 
 
-from appdirs import CACHE_DIR as LOG_DIR
+from backends import paths
+
+LOG_DIR = paths.CACHE_DIR
 
 LOG_PATH = LOG_DIR / "app.log"
 

@@ -19,12 +19,17 @@ import os
 from pathlib import Path
 
 import ha_client
-import secret_store
+from backends import info, paths, secret_store
 
 
-from appdirs import CONFIG_DIR
+CONFIG_DIR = paths.CONFIG_DIR
 
 CONFIG_PATH = CONFIG_DIR / "config.json"
+
+# Values of "token_storage": the system's secret store (KWallet on Linux,
+# Credential Manager on Windows) or the config file.
+SECURE = "secure"
+FILE = "file"
 
 
 def default_config():
@@ -32,7 +37,7 @@ def default_config():
     return {
         "ha_url": "",  # set on first run; see url_dialog.py
         "token": "",
-        "token_storage": "file",
+        "token_storage": FILE,
         # Off: a redirect from Home Assistant is refused, because the access
         # token would be sent to wherever it points.
         "follow_redirects": False,
@@ -41,9 +46,13 @@ def default_config():
             "unload_when_hidden": False,
             "unload_delay": 5,
             "close_on_outside": {"tray": False, "shortcut": False},
+            # Where the taskbar is, for systems that cannot tell (see
+            # backends.info.DETECTS_TASKBAR).
+            "taskbar_edge": "top",
+            "taskbar_thickness": 56,
             "resize_enabled": True,
             # Caps the web page's memory (see browser_flags.py).
-            "limit_browser_memory": True,
+            "limit_browser_memory": info.DEFAULT_LIMIT_BROWSER_MEMORY,
             "browser_memory_mb": 512,
             "start_with_system": False,
             "debug_log": False,
@@ -87,9 +96,9 @@ def load():
 
         config = default_config()
 
-        # A brand-new setup keeps the token in Credential Manager.
+        # A brand-new setup keeps the token in the secret store.
         if secret_store.available():
-            config["token_storage"] = "credential_manager"
+            config["token_storage"] = SECURE
 
         return config
 
@@ -98,11 +107,12 @@ def load():
     config = default_config()
     config.update(data)
 
-    # A file copied from another system may name a store this one lacks.
-    if config["token_storage"] not in ("credential_manager", "file"):
-        config["token_storage"] = "credential_manager"
+    # Older files name the store ("kwallet", "credential_manager"), and a
+    # file copied from another system may name one this system lacks.
+    if config["token_storage"] != FILE:
+        config["token_storage"] = SECURE
 
-    if config["token_storage"] == "credential_manager":
+    if config["token_storage"] == SECURE:
 
         try:
 
@@ -111,7 +121,7 @@ def load():
         except secret_store.SecretStoreError as exc:
 
             print(
-                f"Token could not be read from Credential Manager: {exc}",
+                f"Token could not be read from {secret_store.LABEL}: {exc}",
                 flush=True,
             )
             config["token"] = ""
@@ -133,15 +143,15 @@ def load():
 
 
 def save(config):
-    """Write settings. The token goes to Credential Manager when that is selected.
+    """Write settings. The token goes to the secret store when that is selected.
 
-    Raises secret_store.SecretStoreError if the token cannot be saved to
-    Credential Manager, so the caller can show the error instead of losing it.
+    Raises secret_store.SecretStoreError if the token cannot be saved there,
+    so the caller can show the error instead of losing it.
     """
 
     data = dict(config)
 
-    if config.get("token_storage") == "credential_manager":
+    if config.get("token_storage") == SECURE:
 
         secret_store.set_token(config.get("token", ""))
 
@@ -160,7 +170,16 @@ def save(config):
         exist_ok=True,
     )
 
-    # %APPDATA% is private to the signed-in user, so the default
-    # permissions are enough here.
-    with open(CONFIG_PATH, "w", encoding="utf-8") as handle:
+    # Owner-only where the system supports modes. On Windows the folder
+    # (%APPDATA%) is private to the user, and the mode has no effect.
+    fd = os.open(
+        CONFIG_PATH,
+        os.O_WRONLY | os.O_CREAT | os.O_TRUNC,
+        0o600,
+    )
+
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
         json.dump(data, handle, indent=2)
+
+    # os.open keeps the mode only for new files.
+    os.chmod(CONFIG_PATH, 0o600)

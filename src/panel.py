@@ -75,7 +75,8 @@ from constants import (
     RESIZE_BORDER,
     TARGET_SCREEN,
 )
-from winwindow import configure_window
+from backends import info
+from backends import window as window_backend
 import ha_client
 
 
@@ -88,6 +89,7 @@ app_config = config.default_config()
 app = QApplication(sys.argv)
 
 app.setApplicationName(APP_NAME)
+info.configure_app(app)
 app.setApplicationDisplayName(APP_NAME)
 app.setOrganizationName(ORG_NAME)
 app.setQuitOnLastWindowClosed(False)
@@ -238,13 +240,9 @@ page.renderProcessTerminated.connect(on_render_process_terminated)
 
 window = QWebEngineView()
 
-# A frameless, always-on-top tool window: no taskbar button, above other
-# applications. Set before the native window is created.
-window.setWindowFlags(
-    Qt.WindowType.Tool
-    | Qt.WindowType.FramelessWindowHint
-    | Qt.WindowType.WindowStaysOnTopHint
-)
+# The window type for this system (see backends). It must be set before the
+# native window is created.
+window.setWindowFlags(window_backend.PANEL_FLAGS)
 
 window.setWindowTitle(
     "Home Assistant"
@@ -370,7 +368,7 @@ def set_panel_origin(screen, global_x, global_y):
     geometry = screen.geometry()
 
     # Margins are relative to the screen's top-left.
-    configure_window(
+    window_backend.configure_window(
         panel_window_handle(),
         screen,
         left_margin=global_x - geometry.x(),
@@ -387,11 +385,21 @@ def screen_tuple(screen):
 
 
 def taskbar_settings(screen=None):
-    """(edge, thickness) of the taskbar on a screen, from its work area.
+    """(edge, thickness) of the taskbar.
 
-    Read each time, so a moved or resized taskbar and a taskbar on another
-    monitor are both followed. Without a screen: the panel's own screen.
+    Where the system allows it, read from the screen's work area each time,
+    so a moved taskbar and a taskbar on another monitor are followed. Without
+    a screen: the panel's own screen. Otherwise the values from Settings.
     """
+
+    if not info.DETECTS_TASKBAR:
+
+        behaviour = app_config["behaviour"]
+
+        return (
+            behaviour.get("taskbar_edge", "top"),
+            int(behaviour.get("taskbar_thickness", 56)),
+        )
 
     screen = screen or current_panel_screen() or target_screen()
 

@@ -8,6 +8,11 @@ import ctypes
 from ctypes import wintypes
 
 
+# Texts for the Settings window.
+LABEL = "Windows Credential Manager"
+FILE_LABEL = "Config file (plain text, your user profile only)"
+UNAVAILABLE_HINT = "Credential Manager is not available"
+
 TARGET = "HASSCompanion/HomeAssistantToken"
 
 USER_NAME = "hass-companion"

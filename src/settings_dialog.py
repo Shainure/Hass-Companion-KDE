@@ -43,8 +43,8 @@ from PySide6.QtWidgets import (
 
 import ha_client
 import browser_flags
-import win_hotkeys
-import secret_store
+from backends import hotkeys as hotkey_backend
+from backends import info, secret_store
 
 
 ORG_NAME = "HASS Companion"
@@ -215,14 +215,14 @@ class SettingsDialog(QDialog):
         self.reload_button.setToolTip("Reload entities")
 
         self.storage_combo = QComboBox()
-        self.storage_combo.addItem("Windows Credential Manager (recommended)", "credential_manager")
-        self.storage_combo.addItem("Config file (plain text, your user profile only)", "file")
+        self.storage_combo.addItem(f"{secret_store.LABEL} (recommended)", "secure")
+        self.storage_combo.addItem(secret_store.FILE_LABEL, "file")
         self.storage_combo.setCurrentIndex(
             self.storage_combo.findData(self._config_storage)
         )
         if not secret_store.available():
             self.storage_combo.model().item(0).setEnabled(False)
-            self.storage_combo.setToolTip("Credential Manager is not available")
+            self.storage_combo.setToolTip(secret_store.UNAVAILABLE_HINT)
 
         grid = QGridLayout()
         grid.addWidget(QLabel("URL"), 0, 0)
@@ -482,6 +482,38 @@ class SettingsDialog(QDialog):
         )
         self.outside_shortcut.setChecked(outside.get("shortcut", False))
 
+        # Where the taskbar is: only asked for when the system cannot say.
+        self.taskbar_row = None
+
+        if not info.DETECTS_TASKBAR:
+
+            self.taskbar_edge = QComboBox()
+            for edge in ("top", "bottom", "left", "right"):
+                self.taskbar_edge.addItem(edge.capitalize(), edge)
+            self.taskbar_edge.setCurrentIndex(
+                self.taskbar_edge.findData(behaviour.get("taskbar_edge", "top"))
+            )
+            self.taskbar_edge.setToolTip(
+                "Which screen edge the taskbar is on. The panel opened from the "
+                "tray icon cannot be resized from that edge."
+            )
+            self.taskbar_thickness = QSpinBox()
+            self.taskbar_thickness.setRange(0, 300)
+            self.taskbar_thickness.setSuffix(" px")
+            self.taskbar_thickness.setValue(behaviour.get("taskbar_thickness", 56))
+            self.taskbar_thickness.setToolTip(
+                "How thick the taskbar is. The panel and its positions keep this "
+                "much space clear of the taskbar's edge."
+            )
+
+            self.taskbar_row = QHBoxLayout()
+            self.taskbar_row.addWidget(QLabel("Taskbar edge"))
+            self.taskbar_row.addWidget(self.taskbar_edge)
+            self.taskbar_row.addSpacing(16)
+            self.taskbar_row.addWidget(QLabel("Taskbar thickness"))
+            self.taskbar_row.addWidget(self.taskbar_thickness)
+            self.taskbar_row.addStretch(1)
+
         delay_row = QHBoxLayout()
         delay_row.addWidget(QLabel("Unload after"))
         delay_row.addWidget(self.unload_delay)
@@ -541,6 +573,9 @@ class SettingsDialog(QDialog):
 
         layout.addWidget(self.autostart_check)
         layout.addWidget(self._divider())
+        if self.taskbar_row is not None:
+            layout.addLayout(self.taskbar_row)
+            layout.addWidget(self._divider())
         layout.addLayout(size_row)
         layout.addWidget(self.resize_check)
         layout.addWidget(self._divider())
@@ -599,6 +634,9 @@ class SettingsDialog(QDialog):
         self.memory_check.toggled.connect(self.memory_mb.setEnabled)
         self.memory_mb.setEnabled(self.memory_check.isChecked())
         self.memory_mb.valueChanged.connect(self._update_dirty)
+        if self.taskbar_row is not None:
+            self.taskbar_edge.currentIndexChanged.connect(self._update_dirty)
+            self.taskbar_thickness.valueChanged.connect(self._update_dirty)
         self.width_spin.valueChanged.connect(self._update_dirty)
         self.restore_size_button.clicked.connect(self._restore_default_size)
         self.height_spin.valueChanged.connect(self._update_dirty)
@@ -685,6 +723,16 @@ class SettingsDialog(QDialog):
 
         self._update_dirty()
 
+    def _taskbar_state(self):
+
+        if self.taskbar_row is None:
+            return {}
+
+        return {
+            "taskbar_edge": self.taskbar_edge.currentData(),
+            "taskbar_thickness": self.taskbar_thickness.value(),
+        }
+
     def _state(self):
 
         return {
@@ -697,6 +745,7 @@ class SettingsDialog(QDialog):
                 [self._panel_state()] if self._panel_state() else []
             ),
             "behaviour": {
+                **self._taskbar_state(),
                 "unload_when_hidden": self.unload_check.isChecked(),
                 "unload_delay": self.unload_delay.value(),
                 "close_on_outside": {
@@ -925,7 +974,7 @@ class SettingsDialog(QDialog):
             self.status.setText("Press a key combination first.")
             return
 
-        reason = win_hotkeys.reserved_reason(keys)
+        reason = hotkey_backend.reserved_reason(keys)
 
         if reason:
 
@@ -1150,7 +1199,7 @@ class SettingsDialog(QDialog):
     def _confirm_free_keys(self, keys):
         """Warn when another shortcut already uses these keys. True to go on."""
 
-        owners = win_hotkeys.external_owners(keys)
+        owners = hotkey_backend.external_owners(keys)
 
         if not owners:
             return True
@@ -1272,7 +1321,7 @@ class SettingsDialog(QDialog):
 
         if panel:
 
-            reason = win_hotkeys.reserved_reason(panel["keys"])
+            reason = hotkey_backend.reserved_reason(panel["keys"])
 
             if reason:
                 self.status.setText(reason)

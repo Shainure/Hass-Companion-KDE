@@ -1,6 +1,6 @@
 """Home Assistant favicon, fetched from the user's own instance.
 
-The file is cached under %LOCALAPPDATA%\\hass-companion, outside the repo, so
+The file is cached under the cache folder, outside the repo, so
 the Home Assistant logo itself is never committed.
 """
 
@@ -13,7 +13,9 @@ from pathlib import Path
 
 ICON_PATH = "/static/icons/favicon-192x192.png"
 
-from appdirs import CACHE_DIR
+from backends import paths
+
+CACHE_DIR = paths.CACHE_DIR
 
 TIMEOUT_SECONDS = 5
 

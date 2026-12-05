@@ -13,17 +13,22 @@ import app_log
 
 app_log.install()
 
-# Check HTTPS certificates with Windows' own trust store. Python's built-in
-# loader only sees the roots stored locally, and Windows fetches others on
-# demand (a fresh install lacks the Let's Encrypt root until something asks
-# Windows for it), so certificates the browser accepts would be refused here.
-try:
-    import truststore
+from backends import info
 
-    truststore.inject_into_ssl()
+# On Windows, check HTTPS certificates with the system's own trust store.
+# Python's built-in loader only sees the roots stored locally, and Windows
+# fetches others on demand (a fresh install lacks the Let's Encrypt root
+# until something asks Windows for it), so certificates the browser accepts
+# would be refused here.
+if info.USES_TRUSTSTORE:
 
-except ImportError:
-    print("truststore is not installed; using Python's certificate list", flush=True)
+    try:
+        import truststore
+
+        truststore.inject_into_ssl()
+
+    except ImportError:
+        print("truststore is not installed; using Python's certificate list", flush=True)
 
 from PySide6.QtCore import (
     QLockFile,
@@ -51,9 +56,7 @@ from PySide6.QtWidgets import (
 )
 
 import copy
-import ctypes
 import json
-import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -67,13 +70,13 @@ from constants import (
     TARGET_SCREEN,
 )
 from constants import APP_NAME, ORG_NAME
-from win_hotkeys import WinHotkeys
-import autostart
+from backends import autostart
+from backends import hotkeys as hotkey_backend
+from backends import tray as tray_backend
+from backends import window as window_backend
 import browser_flags
 import placement
-from winwindow import configure_window
 from settings_dialog import SettingsDialog
-from win_tray import TrayItem
 from url_dialog import UrlDialog
 
 
@@ -82,6 +85,9 @@ PANEL_SCRIPT = Path(__file__).resolve().parent / "panel.py"
 ASSETS_DIR = Path(__file__).resolve().parent.parent / "assets"
 
 FALLBACK_ICON = ASSETS_DIR / "hass-companion.svg"
+
+# What starts the app (used for the menu entry and for starting with the system).
+LAUNCHER = Path(__file__).resolve().parent.parent / "hass-companion"
 
 # Settings from config.json. The token stays in this process.
 app_config = config.load()
@@ -105,6 +111,7 @@ app = QApplication(sys.argv)
 app.setApplicationName(APP_NAME)
 app.setApplicationDisplayName(APP_NAME)
 app.setOrganizationName(ORG_NAME)
+info.configure_app(app)
 app.setQuitOnLastWindowClosed(False)
 app.setWindowIcon(QIcon(str(current_icon_path())))
 
@@ -201,11 +208,6 @@ def ask_url_then(callback):
 # Panel process (started on demand, see panel.py)
 # ============================================================
 
-ASFW_ANY = 0xFFFFFFFF
-
-CREATE_NO_WINDOW = 0x08000000
-
-
 class PanelProcess(QObject):
 
     outside_hidden = Signal()
@@ -282,25 +284,13 @@ class PanelProcess(QObject):
 
         self._write("config " + json.dumps(payload))
 
-    def _allow_focus(self):
-        """Let the panel process take the foreground.
-
-        Windows only lets the process that got the last input bring a
-        window to the front. This process got the click or the hotkey,
-        so it hands that right on. It is granted to any process, because
-        a venv's python.exe starts the real interpreter as a child, so
-        the pid Qt knows is not the one that owns the panel window.
-        """
-
-        ctypes.windll.user32.AllowSetForegroundWindow(ASFW_ANY)
-
     def show_click(self, x, y):
 
         self._unload_timer.stop()
 
         self._start()
 
-        self._allow_focus()
+        window_backend.allow_foreground()
 
         self.visible = True
 
@@ -312,7 +302,7 @@ class PanelProcess(QObject):
 
         self._start()
 
-        self._allow_focus()
+        window_backend.allow_foreground()
 
         self.visible = True
 
@@ -385,18 +375,8 @@ class PanelProcess(QObject):
 
         if not self._process.waitForFinished(3000):
 
-            # The venv's python.exe has the real interpreter as a child, and
-            # so does Chromium. Killing only the first would orphan them.
-            try:
-                subprocess.run(
-                    ["taskkill", "/F", "/T", "/PID",
-                     str(int(self._process.processId()))],
-                    capture_output=True,
-                    timeout=10,
-                    creationflags=CREATE_NO_WINDOW,
-                )
-            except (OSError, subprocess.TimeoutExpired):
-                pass
+            # Kill the whole tree: the panel may have children (Chromium).
+            window_backend.kill_process_tree(self._process.processId())
 
             self._process.kill()
             self._process.waitForFinished(1000)
@@ -436,13 +416,26 @@ panel = PanelProcess(app)
 
 
 def taskbar_settings(screen=None):
-    """(edge, thickness) of the taskbar, read from the screen's work area."""
+    """(edge, thickness) of the taskbar.
 
-    screen = screen or target_screen()
+    Read from the screen's work area where the system allows it, else from
+    the values in Settings.
+    """
 
-    return placement.detect_taskbar(
-        _rect(screen.geometry()),
-        _rect(screen.availableGeometry()),
+    if info.DETECTS_TASKBAR:
+
+        screen = screen or target_screen()
+
+        return placement.detect_taskbar(
+            _rect(screen.geometry()),
+            _rect(screen.availableGeometry()),
+        )
+
+    behaviour = app_config["behaviour"]
+
+    return (
+        behaviour.get("taskbar_edge", "top"),
+        int(behaviour.get("taskbar_thickness", 56)),
     )
 
 
@@ -555,9 +548,7 @@ class TrayMenu(QWidget):
 
         super().__init__(
             None,
-            Qt.WindowType.Tool
-            | Qt.WindowType.FramelessWindowHint
-            | Qt.WindowType.WindowStaysOnTopHint,
+            window_backend.MENU_FLAGS,
         )
 
         layout = QVBoxLayout(self)
@@ -663,7 +654,7 @@ def show_tray_menu(x, y):
         thickness,
     )
 
-    configure_window(
+    window_backend.configure_window(
         tray_menu.windowHandle(),
         screen,
         left_margin=left - geometry.x(),
@@ -697,10 +688,10 @@ tray_menu = TrayMenu([
 
 
 # ============================================================
-# System tray (QSystemTrayIcon)
+# System tray
 # ============================================================
 
-tray = TrayItem(
+tray = tray_backend.TrayItem(
     "hass-companion",
     APP_NAME,
     str(current_icon_path()),
@@ -721,8 +712,50 @@ tray.context_requested.connect(
 
 script_executor = ThreadPoolExecutor(max_workers=2)
 
-hotkeys = WinHotkeys(
-    lambda action_id: run_binding(action_id)
+# After a restart of whatever holds the shortcuts (KWin on Linux) they are
+# gone, and it can take a while before the new one accepts them.
+SESSION_RETRY_DELAY_MS = 2000
+SESSION_RETRIES = 5
+
+
+def on_session_restarted(attempt=0):
+    """The shortcut host restarted: reload the shortcuts and stop the panel
+    (its window belonged to the old session) so the next click starts a
+    fresh one. Shortcuts are retried while the host is not ready yet."""
+
+    if attempt == 0:
+
+        print(
+            "Reloading shortcuts and stopping the panel after a restart",
+            flush=True,
+        )
+
+        panel.stop()
+
+        # Windows of the old session: close what is cheap to reopen.
+        tray_menu.hide()
+
+        if url_dialog is not None:
+            url_dialog.close()
+
+    if apply_shortcuts():
+        return
+
+    if attempt < SESSION_RETRIES:
+
+        QTimer.singleShot(
+            SESSION_RETRY_DELAY_MS,
+            lambda: on_session_restarted(attempt + 1),
+        )
+
+    else:
+
+        print("Gave up reloading shortcuts after a restart", flush=True)
+
+
+hotkeys = hotkey_backend.Hotkeys(
+    lambda action_id: run_binding(action_id),
+    lambda: on_session_restarted(),
 )
 
 def action_id_for(binding):
@@ -835,6 +868,8 @@ def save_app_config(new_config):
 
     autostart.set_enabled(
         new_config["behaviour"].get("start_with_system", False),
+        exec_path=str(LAUNCHER),
+        icon_path=str(current_icon_path()),
     )
 
     app_config = new_config
@@ -905,8 +940,15 @@ def open_settings():
 app.aboutToQuit.connect(panel.stop)
 app.aboutToQuit.connect(hotkeys.unload)
 
+info.on_tray_start(
+    exec_path=str(LAUNCHER),
+    icon_path=str(current_icon_path()),
+)
+
 autostart.set_enabled(
     app_config["behaviour"].get("start_with_system", False),
+    exec_path=str(LAUNCHER),
+    icon_path=str(current_icon_path()),
 )
 
 apply_shortcuts()

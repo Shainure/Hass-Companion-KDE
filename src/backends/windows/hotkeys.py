@@ -233,9 +233,11 @@ class _HotkeyFilter(QAbstractNativeEventFilter):
 
 
 class WinHotkeys:
-    """Same interface the Linux version had: apply(bindings), unload()."""
+    """Global shortcuts: apply(bindings), unload()."""
 
-    def __init__(self, on_run):
+    def __init__(self, on_run, on_session_restart=None):
+        """on_session_restart is not used: Windows keeps hotkeys across a
+        shell restart, and drops them when this process exits."""
 
         self._on_run = on_run
 
@@ -313,3 +315,7 @@ class WinHotkeys:
         if failures:
             raise RuntimeError("; ".join(failures))
 
+
+
+# The name the rest of the code uses.
+Hotkeys = WinHotkeys

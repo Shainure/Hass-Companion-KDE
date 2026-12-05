@@ -26,9 +26,9 @@ if errorlevel 1 (
 
 %PY% -m venv .venv || exit /b 1
 ".venv\Scripts\python.exe" -m pip install --upgrade pip || exit /b 1
-".venv\Scripts\python.exe" -m pip install -r requirements.txt || exit /b 1
+".venv\Scripts\python.exe" -m pip install -r requirements-windows.txt || exit /b 1
 
-".venv\Scripts\python.exe" install_shortcut.py
+".venv\Scripts\python.exe" src\backends\windows\install_shortcut.py
 
 echo.
 echo Done. Start HASS Companion from the Start menu, or run hass-companion.cmd
