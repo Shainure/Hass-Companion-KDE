@@ -6,7 +6,6 @@ The Settings checkbox is the only switch.
 """
 
 import sys
-import winreg
 from pathlib import Path
 
 
@@ -14,7 +13,8 @@ RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 
 VALUE_NAME = "HASS Companion"
 
-MAIN_SCRIPT = Path(__file__).resolve().with_name("main.py")
+# src/main.py: this file is src/backends/windows/autostart.py.
+MAIN_SCRIPT = Path(__file__).resolve().parents[2] / "main.py"
 
 
 def _command():
@@ -30,6 +30,8 @@ def _command():
 
 def is_enabled():
 
+    import winreg
+
     try:
 
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
@@ -42,6 +44,8 @@ def is_enabled():
 
 
 def set_enabled(enabled, exec_path=None, icon_path=None):
+
+    import winreg
 
     with winreg.OpenKey(
         winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE
