@@ -1,10 +1,10 @@
 # HASS Companion
 
-A small Windows desktop companion for [Home Assistant](https://www.home-assistant.io/), built with PySide6.
-
-> **Proof of concept.** This is the Windows port, on the `windows` branch. It is a port of the KDE Plasma / Wayland version on `main`, which is the version that has been tested. This one has not been run on a real Windows machine yet.
+A small desktop companion for [Home Assistant](https://www.home-assistant.io/), built with PySide6. It runs on **Linux (KDE Plasma on Wayland)** and **Windows 11**.
 
 It is a cut-down take on [HASS.Agent](https://github.com/LAB02-Research/HASS.Agent), a Windows client for Home Assistant. HASS.Agent was the inspiration for the feature set; this project is not affiliated with it.
+
+> **Status.** The Linux version is the tested one (CachyOS, Plasma 6.8, Qt 6.12). The Windows version is a proof of concept that has not been tested on real hardware yet. Both come from the same code: the parts that differ between the systems live in `src/backends/`.
 
 ## Purpose
 
@@ -13,14 +13,18 @@ It is a cut-down take on [HASS.Agent](https://github.com/LAB02-Research/HASS.Age
 
 ## Features
 
-- **Tray panel.** Left-click the tray icon to show or hide the Home Assistant panel. The panel appears just inside the taskbar, centred on the icon. The taskbar can be on any screen edge: set its edge and thickness in Settings.
+- **Tray panel.** Left-click the tray icon to show or hide the Home Assistant panel. The panel appears just inside the taskbar, centred on the icon. The taskbar can be on any screen edge. On Windows the app finds the taskbar by itself; on Linux you set its edge and thickness in Settings.
 - **Tray menu.** Right-click for: Open Home Assistant, Restore Default Size, Shortcuts and settings, and Quit.
 - **Resizable panel.** Drag an edge to resize; the size is remembered. The tray panel cannot be resized from the taskbar's side, and a shortcut panel cannot be resized from the sides it is anchored to. Settings can also set the size exactly, restore the default size (900 × 650 px), or turn mouse resizing off.
 - **Persistent login.** The web session is kept between restarts.
-- **Global shortcuts.** Bind a key combination to an action on an entity. Shortcuts are registered with Windows (`RegisterHotKey`), so they work while any other application has focus. `Ctrl+Alt+Del` and `Win+L` are reserved by Windows and cannot be used.
+- **Global shortcuts.** Bind a key combination to an action on an entity. They work while any other application has focus.
+  - Linux: shortcuts are registered by a small KWin script. `Ctrl+Alt+F1`–`F12` and `Ctrl+Alt+Backspace` are reserved by Linux and cannot be used.
+  - Windows: shortcuts are registered with Windows (`RegisterHotKey`). `Ctrl+Alt+Del` and `Win+L` are reserved by Windows and cannot be used.
 - **Redirects and plain http.** A redirect from Home Assistant is refused by default, because it would send your access token to wherever the redirect points. Settings has a checkbox to follow redirects (off by default, with a warning). Entering an `http://` address that is not on a private network warns you, because the token would travel unencrypted.
 - **Shortcut settings.** Choose a category, entity, and action, then press the key combination. The list of entities loads automatically when Settings opens. Categories are listed alphabetically.
 - **Duplicate keys.** Settings warns before you add a key combination that another program already uses, and asks whether to add it anyway. A key used by another HASS Companion shortcut is refused. Disabled panel shortcuts are not checked. Windows does not say which program owns a key.
+- **Cleanup (Linux).** Each time shortcuts are applied, the app removes shortcuts left behind by earlier versions and by bindings you deleted. KDE keeps every shortcut it has seen, so a leftover could otherwise block a key without any message.
+- **KWin restarts (Linux).** If KWin is restarted while the app runs, the app reloads its shortcuts (retrying while KWin starts) and stops the panel, so the next click opens a fresh one. Not yet checked on a real compositor restart.
 - **Supported categories and actions:**
 
   | Category | Actions |
@@ -33,32 +37,50 @@ It is a cut-down take on [HASS.Agent](https://github.com/LAB02-Research/HASS.Age
 
 - **First run.** The app asks for your Home Assistant address. You can change it later in Settings.
 - **Panel shortcut.** Bind a key combination to show or hide the panel at one of nine screen positions (corners, edges and centre), chosen on a 3×3 picker in Settings.
+- **Hidden panel uses no CPU.** A hidden panel is frozen, and wakes by itself when it is shown again.
 - **Behaviour (optional).** Stop the panel process after it is hidden, with a delay (default 5 s, 0 = immediately). This frees about 150 MB while hidden, and reopening takes a few seconds. Close the panel on an outside click, separately for panels opened from the tray icon and from a shortcut. All of these are off by default.
-- **Browser memory limit.** The Home Assistant page can use a lot of memory because the browser delays cleaning up. This Settings option caps how much memory the page's scripts may use, so the browser cleans up earlier and the panel uses less memory while open. It is on by default at 512 MB, and the value is adjustable, because the right limit depends on your dashboards: too low a limit makes the page use much more CPU or run out of memory. If the page runs out of memory, the panel reloads it, at most three times a minute. It takes effect when the panel next starts. Flags you set yourself in the `QTWEBENGINE_CHROMIUM_FLAGS` environment variable are kept, and a `--js-flags` there takes priority.
-- **Icon.** The tray and window icon are your own instance's Home Assistant favicon, fetched at runtime and cached in `%LOCALAPPDATA%\hass-companion`. The Home Assistant logo is not part of this repository.
+- **Browser memory limit.** The Home Assistant page can use a lot of memory because the browser delays cleaning up. This Settings option caps how much memory the page's scripts may use, so the browser cleans up earlier and the panel uses less memory while open. It is on by default on Windows (512 MB) and off on Linux, and the value is adjustable, because the right limit depends on your dashboards: too low a limit makes the page use much more CPU or run out of memory. If the page runs out of memory, the panel reloads it, at most three times a minute. It takes effect when the panel next starts. Flags you set yourself in the `QTWEBENGINE_CHROMIUM_FLAGS` environment variable are kept, and a `--js-flags` there takes priority.
+- **Icon.** The tray and window icon are your own instance's Home Assistant favicon, fetched at runtime and cached in the cache folder (see Configuration). The Home Assistant logo is not part of this repository.
 
 ## Requirements
 
-- Windows 11 with Python 3.10 or newer (`winget install Python.Python.3.12`). **Not yet tested on real hardware.**
+Both systems need a Home Assistant instance. For normal use, signing in to Home Assistant in the panel is enough. A long-lived access token is **only needed for shortcuts**: the Settings window uses it to list your entities and to run actions. Create one in your Home Assistant profile under Security → Long-lived access tokens. The app does not need it to show the dashboard.
+
+**Linux**
+- KDE Plasma 6 on Wayland. Only tested on CachyOS (Arch-based). Other distributions are untested.
+- System packages (Arch names): `pyside6`, `shiboken6`, `layer-shell-qt`, `qt6-webengine`, `python`, `gcc`, `pkgconf`. Use the distribution's PySide6, not pip wheels, so its Qt version matches the system Qt.
+
+**Windows**
+- Windows 11 with Python 3.10 or newer (`winget install Python.Python.3.12`).
 - The Visual C++ runtime, which Qt needs (`winget install Microsoft.VCRedist.2015+.x64`). Most PCs have it already.
 - PySide6 from pip (includes Qt and QtWebEngine) and `truststore`, which makes HTTPS checks use the Windows certificate store. `install.cmd` installs both.
-- A Home Assistant instance. For normal use, signing in to Home Assistant in the panel is enough.
-- A long-lived access token is **only needed for shortcuts**: the Settings window uses it to list your entities and to run actions. Create one in your Home Assistant profile under Security → Long-lived access tokens. The app does not need it to show the dashboard.
 
 ## Install and run
 
-Run this from the repository folder. It finds Python, checks for the Visual C++ runtime, creates the Python environment, installs the dependencies and adds a Start Menu entry:
+**Linux.** Run this from the repository folder. It checks the requirements, creates the Python environment, builds the layer-shell bridge and adds the application menu entry:
+
+```sh
+./install.sh
+```
+
+Then start **HASS Companion** from the application menu, or run `./hass-companion`. To rebuild after changing `src/backends/linux/layershell_bridge.cpp`, run `./install.sh` again.
+
+**Windows.** Run this from the repository folder. It finds Python, checks for the Visual C++ runtime, creates the Python environment, installs the dependencies and adds a Start Menu entry:
 
 ```bat
 install.cmd
 ```
 
-Then start **HASS Companion** from the Start menu, or run `hass-companion.cmd` (no console window). Use `hass-companion-debug.cmd` to see the app's output in a console. The app lives in the tray; the icon may be hidden behind the `^` arrow until you drag it onto the taskbar.
-
-To move it to another PC without internet, copy the repository folder and run `install.cmd` there when online. The environment is created on the target machine, so do not copy `.venv` between PCs.
+Then start **HASS Companion** from the Start menu, or run `hass-companion.cmd` (no console window). Use `hass-companion-debug.cmd` to see the app's output in a console. The app lives in the tray; the icon may be hidden behind the `^` arrow until you drag it onto the taskbar. To move it to another PC, copy the repository folder and run `install.cmd` there. Do not copy `.venv` between PCs.
 
 ## Uninstall
 
+**Linux**
+1. Turn off "Start HASS Companion when I log in" in Settings, then quit the app from the tray menu.
+2. Delete the repository folder and `~/.local/share/applications/hass_companion.desktop`.
+3. Optional leftovers: `~/.config/hass-companion` (settings), `~/.cache/hass-companion` (cache and log), `~/.local/share/HASS Companion` (browser login data), the "HASS Companion" folder in KWallet (KWalletManager), and the `hcbind_*` entries in the `[kwin]` section of `~/.config/kglobalshortcutsrc`.
+
+**Windows**
 1. Turn off "Start HASS Companion when I log in" in Settings, then quit the app from the tray menu.
 2. Delete the repository folder and the Start Menu shortcut `HASS Companion` (in `%APPDATA%\Microsoft\Windows\Start Menu\Programs`).
 3. Remove the saved token, if you kept it in Credential Manager: `cmdkey /delete:HASSCompanion/HomeAssistantToken`.
@@ -66,19 +88,37 @@ To move it to another PC without internet, copy the repository folder and run `i
 
 ## Troubleshooting
 
-For troubleshooting, turn on **Write a debug log file** in Settings → Behaviour. The app then writes its output to `%LOCALAPPDATA%\hass-companion\app.log`, including every shortcut press it receives. The option is off by default, and with it off the app writes no log file. The log stays on your machine and is never sent anywhere. Turn it on, reproduce the problem, then check the log.
+For troubleshooting, turn on **Write a debug log file** in Settings → Behaviour. The app then writes its output to `app.log` in the cache folder (see Configuration), including every shortcut press it receives. The option is off by default, and with it off the app writes no log file. The log stays on your machine and is never sent anywhere. Turn it on, reproduce the problem, then check the log.
 
 ## Configuration and security
 
-Settings and shortcut bindings are stored in `%APPDATA%\hass-companion\config.json`, in your user profile. The file is outside the repository and is never committed.
+| | Linux | Windows |
+|---|---|---|
+| Settings and shortcuts | `~/.config/hass-companion/config.json` (mode 600) | `%APPDATA%\hass-companion\config.json` (your user profile) |
+| Cache and log | `~/.cache/hass-companion` | `%LOCALAPPDATA%\hass-companion` |
+| Browser login data | `~/.local/share/HASS Companion` | `%LOCALAPPDATA%\HASS Companion` |
+| Token, by default | KWallet | Windows Credential Manager |
 
-The Home Assistant access token is stored in **Windows Credential Manager** by default for new setups. You can choose "Config file" instead in Settings → Home Assistant → Token stored in. In that case the token is in plain text in the config file, and any program running as your user can read it.
+The settings file is outside the repository and is never committed.
 
-The Home Assistant login cookies for the panel are kept by the web engine in `%LOCALAPPDATA%\HASS Companion`. They are not encrypted.
+The Home Assistant access token is stored in the system's secret store by default for new setups. You can choose "Config file" instead in Settings → Home Assistant → Token stored in. In that case the token is in plain text in the config file, and any program running as your user can read it.
+
+The Home Assistant login cookies for the panel are kept by the web engine in the browser login data folder. They are not encrypted.
 
 ## How it is built
 
 The tray process (`src/main.py`) owns the tray icon, the menu, Settings, the shortcuts and the config. The Home Assistant panel runs in a separate process (`src/panel.py`), started on the first click or shortcut. The two talk over stdin and stdout.
+
+Everything that differs between the systems is in `src/backends/linux/` and `src/backends/windows/`: global shortcuts, the tray icon, window placement, the secret store, autostart and paths. The rest is shared. `src/backends/__init__.py` lists the names every backend provides.
+
+## Tests
+
+The tests cover the logic that does not need a desktop: window placement, the Home Assistant client, config migration, key handling and the backend interface. They run on either system:
+
+```sh
+.venv/bin/python -m unittest discover -s tests          # Linux
+.venv\Scripts\python.exe -m unittest discover -s tests  # Windows
+```
 
 ## Project status
 
@@ -86,7 +126,7 @@ This is a personal prototype. It is not packaged or tested beyond the author's o
 
 ## AI-generated code disclaimer
 
-This project was written with AI assistance (Claude Code). The author is lazy and has not reviewed all of the code. Read it before relying on it, especially the ctypes parts (hotkeys and Credential Manager) and the handling of the access token. Use at your own risk.
+This project was written with AI assistance (Claude Code). The author is lazy and has not reviewed all of the code. Read it before relying on it, especially the D-Bus, ctypes and layer-shell parts, the Windows hotkey and Credential Manager code, and the handling of the access token. Use at your own risk.
 
 ## License
 
