@@ -942,6 +942,8 @@ def show_panel(source, click=None, position=None):
 
     watch_child_widgets()
 
+    page.setLifecycleState(QWebEnginePage.LifecycleState.Active)
+
     window.show()
 
     resize_overlay.update_geometry()
@@ -951,6 +953,18 @@ def show_panel(source, click=None, position=None):
     window.raise_()
 
     window.activateWindow()
+
+
+def freeze_page():
+    """Stop a hidden page from running.
+
+    A hidden page otherwise keeps running its scripts, and a live dashboard
+    keeps a renderer busy (over half a core in a test). A frozen page uses
+    no CPU, and wakes by itself when the panel is shown again.
+    """
+
+    if not window.isVisible():
+        page.setLifecycleState(QWebEnginePage.LifecycleState.Frozen)
 
 
 def hide_window(reason="hide"):
@@ -967,6 +981,9 @@ def hide_window(reason="hide"):
     resize_overlay.hide()
 
     window.hide()
+
+    # The page only counts as hidden once Qt has processed the hide.
+    QTimer.singleShot(300, freeze_page)
 
     send(f"hidden {reason}")
 
