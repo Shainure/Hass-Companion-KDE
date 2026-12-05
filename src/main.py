@@ -13,7 +13,20 @@ import app_log
 
 app_log.install()
 
+# Check HTTPS certificates with Windows' own trust store. Python's built-in
+# loader only sees the roots stored locally, and Windows fetches others on
+# demand (a fresh install lacks the Let's Encrypt root until something asks
+# Windows for it), so certificates the browser accepts would be refused here.
+try:
+    import truststore
+
+    truststore.inject_into_ssl()
+
+except ImportError:
+    print("truststore is not installed; using Python's certificate list", flush=True)
+
 from PySide6.QtCore import (
+    QLockFile,
     QEvent,
     QObject,
     QProcess,
@@ -37,12 +50,13 @@ from PySide6.QtWidgets import (
 )
 
 import copy
+import ctypes
 import json
+import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
 
 import config
-import desktop_entry
 import ha_client
 import ha_icon
 from constants import (
@@ -52,12 +66,12 @@ from constants import (
     TARGET_SCREEN,
 )
 from constants import APP_NAME, ORG_NAME
-from kwin_hotkeys import KWinHotkeys
+from win_hotkeys import WinHotkeys
 import autostart
 import placement
-from layershell_bridge import configure_window
+from winwindow import configure_window
 from settings_dialog import SettingsDialog
-from tray_item import TrayItem
+from win_tray import TrayItem
 from url_dialog import UrlDialog
 
 
@@ -89,9 +103,24 @@ app = QApplication(sys.argv)
 app.setApplicationName(APP_NAME)
 app.setApplicationDisplayName(APP_NAME)
 app.setOrganizationName(ORG_NAME)
-app.setDesktopFileName("hass_companion.desktop")
 app.setQuitOnLastWindowClosed(False)
 app.setWindowIcon(QIcon(str(current_icon_path())))
+
+# One tray process per user. The lock is released when the process exits,
+# also after a crash.
+instance_lock = QLockFile(str(config.CONFIG_DIR / "instance.lock"))
+
+config.CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+
+# 0 = never treat a lock as stale because of its age (Qt does not refresh
+# it); a lock left by a dead process is still detected.
+instance_lock.setStaleLockTime(0)
+
+if not instance_lock.tryLock(0):
+
+    print("HASS Companion is already running", flush=True)
+
+    sys.exit(0)
 
 
 # ============================================================
@@ -140,7 +169,7 @@ url_dialog = None
 def ask_url_then(callback):
     """First run: ask for the Home Assistant address, then continue.
 
-    Non-blocking: exec() would stall the tray's D-Bus call while open.
+    Non-blocking: exec() would block the tray's event loop while open.
     """
 
     global url_dialog
@@ -169,6 +198,11 @@ def ask_url_then(callback):
 # ============================================================
 # Panel process (started on demand, see panel.py)
 # ============================================================
+
+ASFW_ANY = 0xFFFFFFFF
+
+CREATE_NO_WINDOW = 0x08000000
+
 
 class PanelProcess(QObject):
 
@@ -232,11 +266,25 @@ class PanelProcess(QObject):
 
         self._write("config " + json.dumps(payload))
 
+    def _allow_focus(self):
+        """Let the panel process take the foreground.
+
+        Windows only lets the process that got the last input bring a
+        window to the front. This process got the click or the hotkey,
+        so it hands that right on. It is granted to any process, because
+        a venv's python.exe starts the real interpreter as a child, so
+        the pid Qt knows is not the one that owns the panel window.
+        """
+
+        ctypes.windll.user32.AllowSetForegroundWindow(ASFW_ANY)
+
     def show_click(self, x, y):
 
         self._unload_timer.stop()
 
         self._start()
+
+        self._allow_focus()
 
         self.visible = True
 
@@ -247,6 +295,8 @@ class PanelProcess(QObject):
         self._unload_timer.stop()
 
         self._start()
+
+        self._allow_focus()
 
         self.visible = True
 
@@ -319,6 +369,19 @@ class PanelProcess(QObject):
 
         if not self._process.waitForFinished(3000):
 
+            # The venv's python.exe has the real interpreter as a child, and
+            # so does Chromium. Killing only the first would orphan them.
+            try:
+                subprocess.run(
+                    ["taskkill", "/F", "/T", "/PID",
+                     str(int(self._process.processId()))],
+                    capture_output=True,
+                    timeout=10,
+                    creationflags=CREATE_NO_WINDOW,
+                )
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+
             self._process.kill()
             self._process.waitForFinished(1000)
 
@@ -356,15 +419,20 @@ class PanelProcess(QObject):
 panel = PanelProcess(app)
 
 
-def taskbar_settings():
-    """(edge, thickness) of the taskbar, from config.json."""
+def taskbar_settings(screen=None):
+    """(edge, thickness) of the taskbar, read from the screen's work area."""
 
-    behaviour = app_config["behaviour"]
+    screen = screen or target_screen()
 
-    return (
-        behaviour.get("taskbar_edge", "top"),
-        int(behaviour.get("taskbar_thickness", 56)),
+    return placement.detect_taskbar(
+        _rect(screen.geometry()),
+        _rect(screen.availableGeometry()),
     )
+
+
+def _rect(rect):
+
+    return (rect.x(), rect.y(), rect.width(), rect.height())
 
 
 def default_click_point():
@@ -461,11 +529,10 @@ def restore_default_size():
 
 
 class TrayMenu(QWidget):
-    """Small layer-shell popup placed under the tray icon.
+    """Small popup placed next to the tray icon.
 
-    A QMenu cannot be placed on Wayland (the compositor positions
-    top-level popups), so this is a plain window placed like the panel.
-    It hides when it loses focus or after an item is chosen.
+    A plain window placed like the panel, so it looks the same on every
+    platform. It hides when it loses focus or after an item is chosen.
     """
 
     def __init__(self, items):
@@ -473,7 +540,8 @@ class TrayMenu(QWidget):
         super().__init__(
             None,
             Qt.WindowType.Tool
-            | Qt.WindowType.FramelessWindowHint,
+            | Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint,
         )
 
         layout = QVBoxLayout(self)
@@ -514,8 +582,11 @@ class TrayMenu(QWidget):
             """
         )
 
-        # Creates the native QWindow so LayerShell can attach to it.
+        # Creates the native QWindow so it can be placed.
         self.winId()
+
+        # When the menu was last hidden because it lost focus.
+        self.last_deactivate = 0.0
 
     def run(self, callback):
 
@@ -526,6 +597,9 @@ class TrayMenu(QWidget):
     def event(self, event):
 
         if event.type() == QEvent.Type.WindowDeactivate:
+
+            if self.isVisible():
+                self.last_deactivate = time.monotonic()
 
             self.hide()
 
@@ -548,6 +622,11 @@ def show_tray_menu(x, y):
         tray_menu.hide()
         return
 
+    # The click on the tray icon takes focus first, which hides the menu
+    # before this right-click arrives. That click should close it, not reopen it.
+    if time.monotonic() - tray_menu.last_deactivate < 0.4:
+        return
+
     screen = QGuiApplication.screenAt(
         QPoint(x, y)
     ) or target_screen()
@@ -556,7 +635,7 @@ def show_tray_menu(x, y):
 
     tray_menu.adjustSize()
 
-    edge, thickness = taskbar_settings()
+    edge, thickness = taskbar_settings(screen)
 
     left, top = placement.tray_origin(
         (geometry.x(), geometry.y(), geometry.width(), geometry.height()),
@@ -602,7 +681,7 @@ tray_menu = TrayMenu([
 
 
 # ============================================================
-# System tray (StatusNotifierItem, receives click position)
+# System tray (QSystemTrayIcon)
 # ============================================================
 
 tray = TrayItem(
@@ -626,54 +705,12 @@ tray.context_requested.connect(
 
 script_executor = ThreadPoolExecutor(max_workers=2)
 
-# A restarted KWin can take a while before it accepts scripts.
-KWIN_RETRY_DELAY_MS = 2000
-KWIN_RETRIES = 5
-
-
-def on_kwin_restarted(attempt=0):
-    """KWin restarted: its shortcut script is gone and the panel's window
-    belongs to the old compositor. Reload the shortcuts, and stop the panel
-    so the next click starts a fresh one. Shortcuts are retried while KWin
-    is not ready yet."""
-
-    if attempt == 0:
-
-        print(
-            "Reloading shortcuts and stopping the panel after a KWin restart",
-            flush=True,
-        )
-
-        panel.stop()
-
-        # Windows of the old compositor connection: close what is cheap to reopen.
-        tray_menu.hide()
-
-        if url_dialog is not None:
-            url_dialog.close()
-
-    if apply_shortcuts():
-        return
-
-    if attempt < KWIN_RETRIES:
-
-        QTimer.singleShot(
-            KWIN_RETRY_DELAY_MS,
-            lambda: on_kwin_restarted(attempt + 1),
-        )
-
-    else:
-
-        print("Gave up reloading shortcuts after a KWin restart", flush=True)
-
-
-hotkeys = KWinHotkeys(
-    lambda action_id: run_binding(action_id),
-    lambda: on_kwin_restarted(),
+hotkeys = WinHotkeys(
+    lambda action_id: run_binding(action_id)
 )
 
 def action_id_for(binding):
-    """Stable KDE action name for one entity + action pair."""
+    """Stable shortcut id for one entity + action pair."""
 
     return f"{binding['entity']}__{binding['action']}"
 
@@ -727,9 +764,9 @@ def run_binding(action_id):
 
 
 def apply_shortcuts():
-    """Send every saved binding to the KWin script (replaces all).
+    """Register every saved binding with Windows (replaces all).
 
-    Returns False when KWin refused it."""
+    Returns False when a shortcut could not be registered."""
 
     entries = []
 
@@ -780,8 +817,6 @@ def save_app_config(new_config):
 
     autostart.set_enabled(
         new_config["behaviour"].get("start_with_system", False),
-        exec_path=str(Path(__file__).resolve().parent.parent / "hass-companion"),
-        icon_path=str(current_icon_path()),
     )
 
     app_config = new_config
@@ -791,7 +826,7 @@ def save_app_config(new_config):
     if size is not None:
         panel.resize(*size)
 
-    # Raises if the token cannot be saved (for example KWallet is locked).
+    # Raises if the token cannot be saved (for example Credential Manager refused).
     config.save(app_config)
 
     apply_shortcuts()
@@ -846,15 +881,8 @@ def open_settings():
 app.aboutToQuit.connect(panel.stop)
 app.aboutToQuit.connect(hotkeys.unload)
 
-desktop_entry.ensure(
-    exec_path=str(Path(__file__).resolve().parent.parent / "hass-companion"),
-    icon_path=str(current_icon_path()),
-)
-
 autostart.set_enabled(
     app_config["behaviour"].get("start_with_system", False),
-    exec_path=str(Path(__file__).resolve().parent.parent / "hass-companion"),
-    icon_path=str(current_icon_path()),
 )
 
 apply_shortcuts()

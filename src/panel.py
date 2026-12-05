@@ -16,6 +16,7 @@ Commands:
 import json
 import os
 import sys
+import threading
 from pathlib import Path
 
 import app_log
@@ -27,7 +28,8 @@ from PySide6.QtCore import (
     QObject,
     QPoint,
     QSettings,
-    QSocketNotifier,
+    Signal,
+    Slot,
     QStandardPaths,
     QTimer,
     QUrl,
@@ -72,7 +74,7 @@ from constants import (
     RESIZE_BORDER,
     TARGET_SCREEN,
 )
-from layershell_bridge import configure_window
+from winwindow import configure_window
 import ha_client
 
 
@@ -87,7 +89,6 @@ app = QApplication(sys.argv)
 app.setApplicationName(APP_NAME)
 app.setApplicationDisplayName(APP_NAME)
 app.setOrganizationName(ORG_NAME)
-app.setDesktopFileName("hass_companion.desktop")
 app.setQuitOnLastWindowClosed(False)
 app.setWindowIcon(QIcon(str(FALLBACK_ICON)))
 
@@ -177,6 +178,14 @@ page = QWebEnginePage(
 
 window = QWebEngineView()
 
+# A frameless, always-on-top tool window: no taskbar button, above other
+# applications. Set before the native window is created.
+window.setWindowFlags(
+    Qt.WindowType.Tool
+    | Qt.WindowType.FramelessWindowHint
+    | Qt.WindowType.WindowStaysOnTopHint
+)
+
 window.setWindowTitle(
     "Home Assistant"
 )
@@ -247,8 +256,8 @@ if qt_window is None:
 # Panel placement
 #
 # panel_origin is the panel's top-left in global screen
-# coordinates. It is tracked here because Wayland does not
-# expose the global pointer position to the app.
+# coordinates. Resizing works from panel_origin plus the pointer
+# position inside the panel.
 # ============================================================
 
 panel_screen_name = None
@@ -300,24 +309,13 @@ def set_panel_origin(screen, global_x, global_y):
 
     geometry = screen.geometry()
 
-    # Layer-shell margins are relative to the screen's top-left.
+    # Margins are relative to the screen's top-left.
     configure_window(
         panel_window_handle(),
         screen,
         left_margin=global_x - geometry.x(),
         top_margin=global_y - geometry.y(),
         on_demand_keyboard=True,
-    )
-
-
-def taskbar_settings():
-    """(edge, thickness) of the taskbar, from the settings sent by the tray."""
-
-    behaviour = app_config["behaviour"]
-
-    return (
-        behaviour.get("taskbar_edge", "top"),
-        int(behaviour.get("taskbar_thickness", 56)),
     )
 
 
@@ -328,6 +326,23 @@ def screen_tuple(screen):
     return (geometry.x(), geometry.y(), geometry.width(), geometry.height())
 
 
+def taskbar_settings(screen=None):
+    """(edge, thickness) of the taskbar on a screen, from its work area.
+
+    Read each time, so a moved or resized taskbar and a taskbar on another
+    monitor are both followed. Without a screen: the panel's own screen.
+    """
+
+    screen = screen or current_panel_screen() or target_screen()
+
+    available = screen.availableGeometry()
+
+    return placement.detect_taskbar(
+        screen_tuple(screen),
+        (available.x(), available.y(), available.width(), available.height()),
+    )
+
+
 def place_window(x, y):
     """Put the panel next to the taskbar icon clicked at global (x, y)."""
 
@@ -335,7 +350,7 @@ def place_window(x, y):
         QPoint(x, y)
     ) or target_screen()
 
-    edge, thickness = taskbar_settings()
+    edge, thickness = taskbar_settings(screen)
 
     left, top = placement.tray_origin(
         screen_tuple(screen),
@@ -403,9 +418,7 @@ def resize_edges_for(source, position):
 
     if source == "tray":
 
-        taskbar = app_config["behaviour"].get("taskbar_edge", "top")
-
-        return set(ALL_EDGES) - {taskbar}
+        return set(ALL_EDGES) - {taskbar_settings()[0]}
 
     vertical, horizontal = ha_client.POSITION_CODES[position]
 
@@ -1067,37 +1080,67 @@ def handle_command(line):
 # Commands from the tray process (stdin)
 # ============================================================
 
-_input_buffer = ""
+class CommandReader(QObject):
+    """Reads commands on a thread: QSocketNotifier cannot watch a pipe on Windows."""
+
+    line = Signal(str)
+    closed = Signal()
+
+    def run(self):
+
+        # Raw reads: a buffered readline() would hold a lock that Python
+        # cannot take back when the process shuts down with this thread
+        # still waiting.
+        descriptor = sys.stdin.fileno()
+
+        pending = b""
+
+        while True:
+
+            try:
+                data = os.read(descriptor, 65536)
+            except OSError:
+                data = b""
+
+            if not data:
+
+                # The tray process went away.
+                self.closed.emit()
+                return
+
+            pending += data
+
+            while b"\n" in pending:
+
+                raw, pending = pending.split(b"\n", 1)
+
+                text = raw.decode("utf-8").strip()
+
+                if text:
+                    self.line.emit(text)
 
 
-def _read_commands():
+class CommandDispatcher(QObject):
+    """Lives on the main thread, so queued signals run handle_command there."""
 
-    global _input_buffer
+    @Slot(str)
+    def dispatch(self, text):
 
-    data = os.read(sys.stdin.fileno(), 65536)
-
-    if not data:
-
-        # The tray process went away.
-        app.quit()
-        return
-
-    _input_buffer += data.decode()
-
-    while "\n" in _input_buffer:
-
-        line, _input_buffer = _input_buffer.split("\n", 1)
-
-        if line.strip():
-            handle_command(line)
+        handle_command(text)
 
 
-input_notifier = QSocketNotifier(
-    sys.stdin.fileno(),
-    QSocketNotifier.Type.Read,
-    app,
+command_reader = CommandReader()
+
+command_dispatcher = CommandDispatcher()
+
+# The reader thread emits; these run on the main thread.
+command_reader.line.connect(
+    command_dispatcher.dispatch,
+    Qt.ConnectionType.QueuedConnection,
 )
-input_notifier.activated.connect(lambda _fd: _read_commands())
+command_reader.closed.connect(app.quit, Qt.ConnectionType.QueuedConnection)
+
+threading.Thread(target=command_reader.run, daemon=True).start()
 
 
 # ============================================================

@@ -7,7 +7,7 @@ install() mirrors stdout and stderr, so output reaches the file once it
 is enabled. set_enabled() opens or closes the file. Both the tray process
 and the panel process call it when the setting changes.
 
-The file lives in ~/.cache/hass-companion/app.log.
+The file lives in %LOCALAPPDATA%\\hass-companion\\app.log.
 """
 
 import os
@@ -16,10 +16,7 @@ from datetime import datetime
 from pathlib import Path
 
 
-LOG_DIR = (
-    Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
-    / "hass-companion"
-)
+from appdirs import CACHE_DIR as LOG_DIR
 
 LOG_PATH = LOG_DIR / "app.log"
 
@@ -55,6 +52,13 @@ class _Tee:
 def install():
     """Wrap stdout and stderr. Writes nothing to disk by itself."""
 
+    # pythonw.exe has no console, so these start out as None.
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w")
+
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, "w")
+
     if not isinstance(sys.stdout, _Tee):
         sys.stdout = _Tee(sys.stdout)
         sys.stderr = _Tee(sys.stderr)
@@ -69,10 +73,15 @@ def set_enabled(enabled):
 
         LOG_DIR.mkdir(parents=True, exist_ok=True)
 
-        if LOG_PATH.exists() and LOG_PATH.stat().st_size > MAX_BYTES:
-            LOG_PATH.unlink()
+        try:
+            if LOG_PATH.exists() and LOG_PATH.stat().st_size > MAX_BYTES:
+                LOG_PATH.unlink()
+        except OSError:
+            # The other process (tray or panel) has the file open: Windows
+            # refuses to delete it. Keep appending; the next start retries.
+            pass
 
-        _handle = open(LOG_PATH, "a", buffering=1)
+        _handle = open(LOG_PATH, "a", buffering=1, encoding="utf-8")
 
         print(
             f"--- started {datetime.now().isoformat(timespec='seconds')}",

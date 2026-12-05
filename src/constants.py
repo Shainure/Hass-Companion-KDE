@@ -1,6 +1,7 @@
 """Layout and application constants shared by the tray and panel processes."""
 
-TARGET_SCREEN = "DP-2"
+# Empty means the primary screen (Windows names screens like \\.\DISPLAY1).
+TARGET_SCREEN = ""
 
 # Distance from the top edge of the screen to the panel and tray menu.
 # The top bar is floating, so this must clear it. Tune for your bar.

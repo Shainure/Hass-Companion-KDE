@@ -1,45 +1,59 @@
-"""Start HASS Companion when the user logs in (XDG autostart).
+"""Start HASS Companion when the user signs in (HKCU Run key).
 
-Writes or removes ~/.config/autostart/hass_companion.desktop. Lives
-outside the repo; the Settings checkbox is the only switch.
+Writes or removes one value under
+HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run.
+The Settings checkbox is the only switch.
 """
 
-import os
+import sys
+import winreg
 from pathlib import Path
 
 
-AUTOSTART_PATH = (
-    Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
-    / "autostart"
-    / "hass_companion.desktop"
-)
+RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+
+VALUE_NAME = "HASS Companion"
+
+MAIN_SCRIPT = Path(__file__).resolve().with_name("main.py")
+
+
+def _command():
+    """pythonw.exe runs the app without a console window."""
+
+    interpreter = Path(sys.executable).with_name("pythonw.exe")
+
+    if not interpreter.exists():
+        interpreter = Path(sys.executable)
+
+    return f'"{interpreter}" "{MAIN_SCRIPT}"'
 
 
 def is_enabled():
 
-    return AUTOSTART_PATH.exists()
+    try:
+
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
+            winreg.QueryValueEx(key, VALUE_NAME)
+
+        return True
+
+    except FileNotFoundError:
+        return False
 
 
-def set_enabled(enabled, exec_path, icon_path):
+def set_enabled(enabled, exec_path=None, icon_path=None):
 
-    if not enabled:
+    with winreg.OpenKey(
+        winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE
+    ) as key:
 
-        AUTOSTART_PATH.unlink(missing_ok=True)
-        return
+        if enabled:
 
-    AUTOSTART_PATH.parent.mkdir(parents=True, exist_ok=True)
+            winreg.SetValueEx(key, VALUE_NAME, 0, winreg.REG_SZ, _command())
 
-    content = (
-        "[Desktop Entry]\n"
-        "Type=Application\n"
-        "Name=HASS Companion\n"
-        "Comment=Home Assistant companion panel and shortcuts\n"
-        f"Exec={exec_path}\n"
-        f"Icon={icon_path}\n"
-        "Terminal=false\n"
-        "NoDisplay=true\n"
-        "X-KDE-autostart-after=panel\n"
-    )
+        else:
 
-    if not AUTOSTART_PATH.exists() or AUTOSTART_PATH.read_text() != content:
-        AUTOSTART_PATH.write_text(content)
+            try:
+                winreg.DeleteValue(key, VALUE_NAME)
+            except FileNotFoundError:
+                pass

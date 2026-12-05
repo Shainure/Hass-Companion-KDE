@@ -42,7 +42,7 @@ from PySide6.QtWidgets import (
 )
 
 import ha_client
-import kwin_hotkeys
+import win_hotkeys
 import secret_store
 
 
@@ -214,14 +214,14 @@ class SettingsDialog(QDialog):
         self.reload_button.setToolTip("Reload entities")
 
         self.storage_combo = QComboBox()
-        self.storage_combo.addItem("KWallet (recommended)", "kwallet")
-        self.storage_combo.addItem("Config file (permissions 600)", "file")
+        self.storage_combo.addItem("Windows Credential Manager (recommended)", "credential_manager")
+        self.storage_combo.addItem("Config file (plain text, your user profile only)", "file")
         self.storage_combo.setCurrentIndex(
             self.storage_combo.findData(self._config_storage)
         )
         if not secret_store.available():
             self.storage_combo.model().item(0).setEnabled(False)
-            self.storage_combo.setToolTip("KWallet is not running")
+            self.storage_combo.setToolTip("Credential Manager is not available")
 
         grid = QGridLayout()
         grid.addWidget(QLabel("URL"), 0, 0)
@@ -447,33 +447,6 @@ class SettingsDialog(QDialog):
         )
         self.outside_shortcut.setChecked(outside.get("shortcut", False))
 
-        self.taskbar_edge = QComboBox()
-        for edge in ("top", "bottom", "left", "right"):
-            self.taskbar_edge.addItem(edge.capitalize(), edge)
-        self.taskbar_edge.setCurrentIndex(
-            self.taskbar_edge.findData(behaviour.get("taskbar_edge", "top"))
-        )
-        self.taskbar_edge.setToolTip(
-            "Which screen edge the taskbar is on. The panel opened from the "
-            "tray icon cannot be resized from that edge."
-        )
-        self.taskbar_thickness = QSpinBox()
-        self.taskbar_thickness.setRange(0, 300)
-        self.taskbar_thickness.setSuffix(" px")
-        self.taskbar_thickness.setValue(behaviour.get("taskbar_thickness", 56))
-        self.taskbar_thickness.setToolTip(
-            "How thick the taskbar is. The panel and its positions keep this "
-            "much space clear of the taskbar's edge."
-        )
-
-        taskbar_row = QHBoxLayout()
-        taskbar_row.addWidget(QLabel("Taskbar edge"))
-        taskbar_row.addWidget(self.taskbar_edge)
-        taskbar_row.addSpacing(16)
-        taskbar_row.addWidget(QLabel("Taskbar thickness"))
-        taskbar_row.addWidget(self.taskbar_thickness)
-        taskbar_row.addStretch(1)
-
         delay_row = QHBoxLayout()
         delay_row.addWidget(QLabel("Unload after"))
         delay_row.addWidget(self.unload_delay)
@@ -528,8 +501,6 @@ class SettingsDialog(QDialog):
 
         layout.addWidget(self.autostart_check)
         layout.addWidget(self._divider())
-        layout.addLayout(taskbar_row)
-        layout.addWidget(self._divider())
         layout.addLayout(size_row)
         layout.addWidget(self.resize_check)
         layout.addWidget(self._divider())
@@ -577,8 +548,6 @@ class SettingsDialog(QDialog):
         self.unload_delay.valueChanged.connect(self._update_dirty)
         self.outside_tray.toggled.connect(self._update_dirty)
         self.outside_shortcut.toggled.connect(self._update_dirty)
-        self.taskbar_edge.currentIndexChanged.connect(self._update_dirty)
-        self.taskbar_thickness.valueChanged.connect(self._update_dirty)
         self.resize_check.toggled.connect(self._update_dirty)
         self.autostart_check.toggled.connect(self._update_dirty)
         self.debug_check.toggled.connect(self._update_dirty)
@@ -686,8 +655,6 @@ class SettingsDialog(QDialog):
                     "tray": self.outside_tray.isChecked(),
                     "shortcut": self.outside_shortcut.isChecked(),
                 },
-                "taskbar_edge": self.taskbar_edge.currentData(),
-                "taskbar_thickness": self.taskbar_thickness.value(),
                 "resize_enabled": self.resize_check.isChecked(),
                 "start_with_system": self.autostart_check.isChecked(),
                 "debug_log": self.debug_check.isChecked(),
@@ -908,7 +875,7 @@ class SettingsDialog(QDialog):
             self.status.setText("Press a key combination first.")
             return
 
-        reason = kwin_hotkeys.reserved_reason(keys)
+        reason = win_hotkeys.reserved_reason(keys)
 
         if reason:
 
@@ -1133,7 +1100,7 @@ class SettingsDialog(QDialog):
     def _confirm_free_keys(self, keys):
         """Warn when another shortcut already uses these keys. True to go on."""
 
-        owners = kwin_hotkeys.external_owners(keys)
+        owners = win_hotkeys.external_owners(keys)
 
         if not owners:
             return True
@@ -1255,7 +1222,7 @@ class SettingsDialog(QDialog):
 
         if panel:
 
-            reason = kwin_hotkeys.reserved_reason(panel["keys"])
+            reason = win_hotkeys.reserved_reason(panel["keys"])
 
             if reason:
                 self.status.setText(reason)

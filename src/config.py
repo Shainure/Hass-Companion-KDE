@@ -1,7 +1,7 @@
 """User settings and shortcut bindings, stored outside the repo.
 
 The file holds the Home Assistant token, so it is written with
-mode 600 and never lives in the project directory.
+a per-user folder and never lives in the project directory.
 
 Shape:
     {
@@ -22,10 +22,7 @@ import ha_client
 import secret_store
 
 
-CONFIG_DIR = (
-    Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
-    / "hass-companion"
-)
+from appdirs import CONFIG_DIR
 
 CONFIG_PATH = CONFIG_DIR / "config.json"
 
@@ -44,8 +41,6 @@ def default_config():
             "unload_when_hidden": False,
             "unload_delay": 5,
             "close_on_outside": {"tray": False, "shortcut": False},
-            "taskbar_edge": "top",
-            "taskbar_thickness": 56,
             "resize_enabled": True,
             "start_with_system": False,
             "debug_log": False,
@@ -89,18 +84,22 @@ def load():
 
         config = default_config()
 
-        # A brand-new setup keeps the token in KWallet when it is available.
+        # A brand-new setup keeps the token in Credential Manager.
         if secret_store.available():
-            config["token_storage"] = "kwallet"
+            config["token_storage"] = "credential_manager"
 
         return config
 
-    data = _migrate(json.loads(CONFIG_PATH.read_text()))
+    data = _migrate(json.loads(CONFIG_PATH.read_text(encoding="utf-8")))
 
     config = default_config()
     config.update(data)
 
-    if config["token_storage"] == "kwallet":
+    # A file copied from another system may name a store this one lacks.
+    if config["token_storage"] not in ("credential_manager", "file"):
+        config["token_storage"] = "credential_manager"
+
+    if config["token_storage"] == "credential_manager":
 
         try:
 
@@ -109,7 +108,7 @@ def load():
         except secret_store.SecretStoreError as exc:
 
             print(
-                f"Token could not be read from KWallet: {exc}",
+                f"Token could not be read from Credential Manager: {exc}",
                 flush=True,
             )
             config["token"] = ""
@@ -131,15 +130,15 @@ def load():
 
 
 def save(config):
-    """Write settings. The token goes to KWallet when that is selected.
+    """Write settings. The token goes to Credential Manager when that is selected.
 
     Raises secret_store.SecretStoreError if the token cannot be saved to
-    KWallet, so the caller can show the error instead of losing it.
+    Credential Manager, so the caller can show the error instead of losing it.
     """
 
     data = dict(config)
 
-    if config.get("token_storage") == "kwallet":
+    if config.get("token_storage") == "credential_manager":
 
         secret_store.set_token(config.get("token", ""))
 
@@ -158,14 +157,7 @@ def save(config):
         exist_ok=True,
     )
 
-    fd = os.open(
-        CONFIG_PATH,
-        os.O_WRONLY | os.O_CREAT | os.O_TRUNC,
-        0o600,
-    )
-
-    with os.fdopen(fd, "w") as handle:
+    # %APPDATA% is private to the signed-in user, so the default
+    # permissions are enough here.
+    with open(CONFIG_PATH, "w", encoding="utf-8") as handle:
         json.dump(data, handle, indent=2)
-
-    # os.open keeps the mode only for new files.
-    os.chmod(CONFIG_PATH, 0o600)

@@ -99,3 +99,29 @@ def default_click_point(screen, edge):
         "left": (sx, sy + sh // 2),
         "right": (sx + sw - 1, sy + sh // 2),
     }[edge]
+
+
+def detect_taskbar(screen, available):
+    """(edge, thickness) of the taskbar, from the screen and its work area.
+
+    Windows removes the taskbar from the work area, so the biggest strip
+    that is missing from it is the taskbar. An auto-hiding taskbar leaves
+    nothing missing; assume a bottom bar of the default height then.
+    """
+
+    sx, sy, sw, sh = screen
+    ax, ay, aw, ah = available
+
+    gaps = {
+        "top": ay - sy,
+        "bottom": (sy + sh) - (ay + ah),
+        "left": ax - sx,
+        "right": (sx + sw) - (ax + aw),
+    }
+
+    edge = max(gaps, key=gaps.get)
+
+    if gaps[edge] <= 0:
+        return ("bottom", 48)
+
+    return (edge, gaps[edge])
