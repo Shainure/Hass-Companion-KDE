@@ -30,6 +30,7 @@ from PySide6.QtCore import (
     QEvent,
     QObject,
     QProcess,
+    QProcessEnvironment,
     QSettings,
     QTimer,
     QPoint,
@@ -68,6 +69,7 @@ from constants import (
 from constants import APP_NAME, ORG_NAME
 from win_hotkeys import WinHotkeys
 import autostart
+import browser_flags
 import placement
 from winwindow import configure_window
 from settings_dialog import SettingsDialog
@@ -237,6 +239,20 @@ class PanelProcess(QObject):
         self._buffer = ""
 
         self._process = QProcess(self)
+
+        # Chromium reads its flags once, at start.
+        environment = QProcessEnvironment.systemEnvironment()
+
+        flags = browser_flags.build(
+            app_config["behaviour"],
+            environment.value("QTWEBENGINE_CHROMIUM_FLAGS", ""),
+        )
+
+        if flags:
+            environment.insert("QTWEBENGINE_CHROMIUM_FLAGS", flags)
+
+        self._process.setProcessEnvironment(environment)
+
         self._process.setProgram(sys.executable)
         self._process.setArguments([str(PANEL_SCRIPT)])
         self._process.setProcessChannelMode(
@@ -812,6 +828,8 @@ def save_app_config(new_config):
 
     old_url = app_config["ha_url"]
 
+    old_flags = browser_flags.build(app_config["behaviour"])
+
     # The size is kept in QSettings, where the panel reads it.
     size = new_config.pop("window_size", None)
 
@@ -832,6 +850,12 @@ def save_app_config(new_config):
     apply_shortcuts()
 
     panel.push_config()
+
+    # Browser flags are read when the panel starts. A hidden panel is
+    # stopped so the next one picks them up; a shown one keeps its flags
+    # until it next starts.
+    if browser_flags.build(app_config["behaviour"]) != old_flags and not panel.visible:
+        panel.stop()
 
     if not panel.visible:
         panel.schedule_unload()

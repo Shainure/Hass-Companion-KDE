@@ -42,6 +42,7 @@ from PySide6.QtWidgets import (
 )
 
 import ha_client
+import browser_flags
 import win_hotkeys
 import secret_store
 
@@ -432,6 +433,40 @@ class SettingsDialog(QDialog):
         self.unload_delay.setValue(behaviour.get("unload_delay", 5))
         self.unload_delay.setToolTip("0 unloads immediately on hide")
 
+        self.memory_check = QCheckBox(
+            "Limit the browser's memory for the Home Assistant page"
+        )
+        self.memory_check.setChecked(
+            behaviour.get("limit_browser_memory", True)
+        )
+
+        self.memory_mb = QSpinBox()
+        self.memory_mb.setRange(
+            browser_flags.MIN_MEMORY_MB, browser_flags.MAX_MEMORY_MB
+        )
+        self.memory_mb.setSingleStep(64)
+        self.memory_mb.setSuffix(" MB")
+        self.memory_mb.setValue(
+            behaviour.get("browser_memory_mb", browser_flags.DEFAULT_MEMORY_MB)
+        )
+        self.memory_mb.setToolTip(
+            "Memory the page's scripts may use before the browser must clean up"
+        )
+
+        self.memory_help = QLabel(
+            "The Home Assistant page can use a lot of memory, because the "
+            "browser delays cleaning up. A limit makes it clean up earlier, "
+            "which lowers the memory used while the panel is open. A limit "
+            "that is too low makes the page work hard (high CPU use) or run "
+            "out of memory. The right value depends on your dashboards, so "
+            "adjust it: raise it if the panel feels slow or reloads by "
+            "itself. If the page does run out of memory, the panel reloads "
+            "it, at most three times a minute. Takes effect the next time "
+            "the panel starts."
+        )
+        self.memory_help.setWordWrap(True)
+        self.memory_help.setEnabled(False)
+
         self.debug_check = QCheckBox(
             "Write a debug log file (for troubleshooting; off by default)"
         )
@@ -451,6 +486,11 @@ class SettingsDialog(QDialog):
         delay_row.addWidget(QLabel("Unload after"))
         delay_row.addWidget(self.unload_delay)
         delay_row.addStretch(1)
+
+        memory_row = QHBoxLayout()
+        memory_row.addWidget(QLabel("Limit"))
+        memory_row.addWidget(self.memory_mb)
+        memory_row.addStretch(1)
 
         self.autostart_check = QCheckBox(
             "Start HASS Companion when I log in"
@@ -509,6 +549,10 @@ class SettingsDialog(QDialog):
         layout.addWidget(self.unload_check)
         layout.addLayout(delay_row)
         layout.addWidget(self._divider())
+        layout.addWidget(self.memory_check)
+        layout.addLayout(memory_row)
+        layout.addWidget(self.memory_help)
+        layout.addWidget(self._divider())
         layout.addWidget(self.debug_check)
 
         box = QGroupBox("Behaviour")
@@ -551,6 +595,10 @@ class SettingsDialog(QDialog):
         self.resize_check.toggled.connect(self._update_dirty)
         self.autostart_check.toggled.connect(self._update_dirty)
         self.debug_check.toggled.connect(self._update_dirty)
+        self.memory_check.toggled.connect(self._update_dirty)
+        self.memory_check.toggled.connect(self.memory_mb.setEnabled)
+        self.memory_mb.setEnabled(self.memory_check.isChecked())
+        self.memory_mb.valueChanged.connect(self._update_dirty)
         self.width_spin.valueChanged.connect(self._update_dirty)
         self.restore_size_button.clicked.connect(self._restore_default_size)
         self.height_spin.valueChanged.connect(self._update_dirty)
@@ -658,6 +706,8 @@ class SettingsDialog(QDialog):
                 "resize_enabled": self.resize_check.isChecked(),
                 "start_with_system": self.autostart_check.isChecked(),
                 "debug_log": self.debug_check.isChecked(),
+                "limit_browser_memory": self.memory_check.isChecked(),
+                "browser_memory_mb": self.memory_mb.value(),
             },
         }
 

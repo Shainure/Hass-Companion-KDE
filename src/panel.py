@@ -17,6 +17,7 @@ import json
 import os
 import sys
 import threading
+import time
 from pathlib import Path
 
 import app_log
@@ -170,6 +171,65 @@ def target_screen():
 page = QWebEnginePage(
     profile
 )
+
+
+# A page that runs out of memory loses its renderer process. Reload it, but
+# not in a loop: after RELOAD_LIMIT reloads within RELOAD_WINDOW seconds,
+# show a message instead.
+RELOAD_LIMIT = 3
+RELOAD_WINDOW = 60
+
+CRASH_HTML = (
+    "<body style='font-family: sans-serif; padding: 2em'>"
+    "<h3>The page stopped</h3>"
+    "<p>It ran out of memory or crashed several times in a row. If you "
+    "limited the browser's memory in Settings, raise the limit or turn it "
+    "off, then open the panel again.</p></body>"
+)
+
+reload_times = []
+reload_when_shown = False
+
+
+def reload_page():
+
+    now = time.monotonic()
+
+    reload_times[:] = [t for t in reload_times if now - t < RELOAD_WINDOW]
+
+    if len(reload_times) >= RELOAD_LIMIT:
+
+        print("The page keeps stopping; not reloading it again", flush=True)
+
+        page.setHtml(CRASH_HTML)
+
+        return
+
+    reload_times.append(now)
+
+    QTimer.singleShot(
+        500,
+        lambda: page.triggerAction(QWebEnginePage.WebAction.Reload),
+    )
+
+
+def on_render_process_terminated(status, exit_code):
+
+    global reload_when_shown
+
+    if status == QWebEnginePage.RenderProcessTerminationStatus.NormalTerminationStatus:
+        return
+
+    print(f"The page's renderer stopped: {status.name} (code {exit_code})", flush=True)
+
+    if window.isVisible():
+        reload_page()
+    else:
+        # Nobody is looking; reload when the panel is shown again.
+        reload_when_shown = True
+
+
+page.renderProcessTerminated.connect(on_render_process_terminated)
 
 
 # ============================================================
@@ -941,6 +1001,7 @@ def watch_child_widgets():
 def show_panel(source, click=None, position=None):
 
     global panel_opened_by, was_activated, allowed_edges, panel_position
+    global reload_when_shown
 
     panel_opened_by = source
     panel_position = None if click is not None else position
@@ -956,6 +1017,12 @@ def show_panel(source, click=None, position=None):
     watch_child_widgets()
 
     page.setLifecycleState(QWebEnginePage.LifecycleState.Active)
+
+    if reload_when_shown:
+
+        reload_when_shown = False
+
+        reload_page()
 
     window.show()
 

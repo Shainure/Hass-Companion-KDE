@@ -42,6 +42,9 @@ def default_config():
             "unload_delay": 5,
             "close_on_outside": {"tray": False, "shortcut": False},
             "resize_enabled": True,
+            # Caps the web page's memory (see browser_flags.py).
+            "limit_browser_memory": True,
+            "browser_memory_mb": 512,
             "start_with_system": False,
             "debug_log": False,
         },
