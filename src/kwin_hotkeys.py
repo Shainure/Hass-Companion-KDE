@@ -16,7 +16,7 @@ import re
 import subprocess
 from pathlib import Path
 
-from PySide6.QtCore import ClassInfo, QObject, Slot
+from PySide6.QtCore import ClassInfo, QObject, QTimer, Slot
 from PySide6.QtGui import QKeySequence
 from PySide6.QtDBus import (
     QDBusAbstractAdaptor,
@@ -258,15 +258,42 @@ def _remove_stale_config(current_names):
         )
 
 
+KWIN_SERVICE = "org.kde.KWin"
+
+# KWin needs a moment after it takes its name before it accepts scripts.
+KWIN_RESTART_DELAY_MS = 2000
+
+
 class _Receiver(QObject):
 
-    def __init__(self, on_run):
+    def __init__(self, on_run, on_kwin_restart):
 
         super().__init__()
 
         self._on_run = on_run
 
+        # Restarted by every owner change, so a burst of them runs one reload.
+        self._restart_timer = QTimer(self)
+        self._restart_timer.setSingleShot(True)
+        self._restart_timer.setInterval(KWIN_RESTART_DELAY_MS)
+        self._restart_timer.timeout.connect(on_kwin_restart)
+
         self._adaptor = _Adaptor(self)
+
+    @Slot(str, str, str)
+    def ownerChanged(self, name, old_owner, new_owner):
+        """Called for every change of a bus name's owner.
+
+        KWin drops its loaded scripts when it restarts, and the panel's
+        window belongs to the old compositor. A new owner for KWin's name
+        means it has (re)started.
+        """
+
+        if name == KWIN_SERVICE and new_owner:
+
+            print("KWin (re)started", flush=True)
+
+            self._restart_timer.start()
 
 
 @ClassInfo({"D-Bus Interface": SERVICE})
@@ -291,7 +318,7 @@ class _Adaptor(QDBusAbstractAdaptor):
 
 class KWinHotkeys:
 
-    def __init__(self, on_run):
+    def __init__(self, on_run, on_kwin_restart):
 
         self._bus = QDBusConnection.sessionBus()
 
@@ -302,7 +329,7 @@ class KWinHotkeys:
             )
 
         # Must stay alive: the bus only holds a reference to it.
-        self._receiver = _Receiver(on_run)
+        self._receiver = _Receiver(on_run, on_kwin_restart)
 
         if not self._bus.registerObject(
             OBJECT_PATH,
@@ -311,12 +338,27 @@ class KWinHotkeys:
 
             raise RuntimeError("could not register hotkey callback")
 
+        if not self._bus.connect(
+            "org.freedesktop.DBus",
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus",
+            "NameOwnerChanged",
+            self._receiver,
+            # Qt's SLOT() form: "1" marks a slot. Bytes are rejected here.
+            "1ownerChanged(QString,QString,QString)",
+        ):
+
+            raise RuntimeError("could not watch for KWin restarts")
+
         self._scripting = QDBusInterface(
             "org.kde.KWin",
             "/Scripting",
             "org.kde.kwin.Scripting",
             self._bus,
         )
+
+        # A KWin that is still starting must not hang the UI for long.
+        self._scripting.setTimeout(5000)
 
     def unload(self):
         """Remove the shortcut script, so the next start begins clean."""

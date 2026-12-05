@@ -626,8 +626,50 @@ tray.context_requested.connect(
 
 script_executor = ThreadPoolExecutor(max_workers=2)
 
+# A restarted KWin can take a while before it accepts scripts.
+KWIN_RETRY_DELAY_MS = 2000
+KWIN_RETRIES = 5
+
+
+def on_kwin_restarted(attempt=0):
+    """KWin restarted: its shortcut script is gone and the panel's window
+    belongs to the old compositor. Reload the shortcuts, and stop the panel
+    so the next click starts a fresh one. Shortcuts are retried while KWin
+    is not ready yet."""
+
+    if attempt == 0:
+
+        print(
+            "Reloading shortcuts and stopping the panel after a KWin restart",
+            flush=True,
+        )
+
+        panel.stop()
+
+        # Windows of the old compositor connection: close what is cheap to reopen.
+        tray_menu.hide()
+
+        if url_dialog is not None:
+            url_dialog.close()
+
+    if apply_shortcuts():
+        return
+
+    if attempt < KWIN_RETRIES:
+
+        QTimer.singleShot(
+            KWIN_RETRY_DELAY_MS,
+            lambda: on_kwin_restarted(attempt + 1),
+        )
+
+    else:
+
+        print("Gave up reloading shortcuts after a KWin restart", flush=True)
+
+
 hotkeys = KWinHotkeys(
-    lambda action_id: run_binding(action_id)
+    lambda action_id: run_binding(action_id),
+    lambda: on_kwin_restarted(),
 )
 
 def action_id_for(binding):
@@ -684,7 +726,9 @@ def run_binding(action_id):
 
 
 def apply_shortcuts():
-    """Send every saved binding to the KWin script (replaces all)."""
+    """Send every saved binding to the KWin script (replaces all).
+
+    Returns False when KWin refused it."""
 
     entries = []
 
@@ -714,6 +758,9 @@ def apply_shortcuts():
             file=sys.stderr,
             flush=True,
         )
+        return False
+
+    return True
 
 
 
